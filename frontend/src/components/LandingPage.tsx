@@ -3,15 +3,12 @@ import {
   Layers,
   ArrowRight,
   Shield,
-  CheckCircle2,
-  AlertTriangle,
-  Database,
   Lock,
   Unlock,
   GitPullRequest,
   Check,
   ChevronRight,
-  Radio,
+  ChevronDown,
   RefreshCw,
   Terminal,
   Play,
@@ -22,9 +19,6 @@ import {
   Activity,
   Search,
   GitCommit,
-  ExternalLink,
-  Filter,
-  Sparkles,
   Clock,
   GitBranch
 } from 'lucide-react';
@@ -280,7 +274,9 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
   const [screenTab, setScreenTab] = useState<'simulation' | 'telemetry'>('simulation');
   const [copiedLog, setCopiedLog] = useState<boolean>(false);
 
-  // Institutional Memory Ledger Explorer State
+  // Institutional Memory Ledger Explorer State (examples shown on demand)
+  const [showLedgerExamples, setShowLedgerExamples] = useState<boolean>(false);
+  const [showConflictTypes, setShowConflictTypes] = useState<boolean>(false);
   const [ledgerCategory, setLedgerCategory] = useState<'all' | 'database' | 'timeline' | 'api' | 'security'>('all');
   const [ledgerSearch, setLedgerSearch] = useState<string>('');
   const [selectedDecisionId, setSelectedDecisionId] = useState<string>('DEC-001');
@@ -422,11 +418,10 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
       {/* Top Floating Glass Navigation (Resend-Style Glassmorphism) */}
       {/* Dynamic Scroll Glassmorphism: Purely transparent at top, frosted glass on scroll */}
       <header
-        className={`fixed top-0 left-0 right-0 z-50 w-full px-6 lg:px-14 transition-all duration-300 ease-in-out ${
-          scrollY > 15
-            ? 'backdrop-blur-xl bg-black/60 border-b border-white/[0.08] py-3.5 shadow-[0_4px_30px_rgba(0,0,0,0.5)]'
-            : 'bg-transparent border-b border-transparent py-5 sm:py-6 shadow-none'
-        }`}
+        className={`fixed top-0 left-0 right-0 z-50 w-full px-6 lg:px-14 transition-all duration-300 ease-in-out ${scrollY > 15
+          ? 'backdrop-blur-xl bg-black/60 border-b border-white/[0.08] py-3.5 shadow-[0_4px_30px_rgba(0,0,0,0.5)]'
+          : 'bg-transparent border-b border-transparent py-5 sm:py-6 shadow-none'
+          }`}
         style={{
           WebkitBackdropFilter: scrollY > 15 ? 'blur(16px)' : 'none',
         }}
@@ -447,9 +442,8 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
 
             {/* Desktop Nav Links (Grouped in page chronological order) */}
             <nav className="hidden md:flex items-center space-x-6 lg:space-x-8 text-sm font-medium text-zinc-400">
-              <a href="#interactive-simulator" className="hover:text-zinc-200 transition flex items-center space-x-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>Live Demo</span>
+              <a href="#interactive-simulator" className="hover:text-zinc-200 transition">
+                Walkthrough
               </a>
               <a href="#institutional-memory" className="hover:text-zinc-200 transition">Memory Ledger</a>
               <a href="#collision-engine" className="hover:text-zinc-200 transition">Collision Engine</a>
@@ -516,18 +510,7 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
           >
 
             {/* Div 1: Left Text Container (Pinned exactly 100px from left screen border) */}
-            <div className="flex-1 max-w-[650px] text-left relative z-10 pr-0 lg:pr-4">
-
-              {/* Platform Pill */}
-              <div className="inline-flex items-center space-x-2.5 px-4 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm text-zinc-300 shadow-xl mb-8 hover:border-white/20 transition cursor-default">
-                <span className="flex h-2.5 w-2.5 rounded-full bg-indigo-500 animate-ping" />
-                <span className="font-medium text-zinc-200">Autonomous Meeting Governance</span>
-                <span className="text-zinc-600">|</span>
-                <span className="text-indigo-400 font-mono text-xs flex items-center space-x-1">
-                  <span>Zero Silent Drift</span>
-                  <ChevronRight className="w-3.5 h-3.5 inline ml-0.5" />
-                </span>
-              </div>
+            <div className="flex-1 mt-8 lg:mt-12 max-w-[650px] text-left relative z-10 pr-0 lg:pr-4">
 
               {/* Developer Headline: Your codebase has Git. Your decisions have SyncState. (Original styling restored) */}
               <h1 className="text-4xl sm:text-6xl lg:text-[72px] xl:text-[80px] font-extrabold tracking-[-0.04em] text-white leading-[1.08] mb-9">
@@ -555,8 +538,8 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
                   href="#interactive-simulator"
                   className="flex items-center space-x-1.5 text-zinc-400 hover:text-white font-medium text-sm transition group"
                 >
-                  <Activity className="w-4 h-4 text-emerald-400" />
-                  <span>Watch Live Demo</span>
+                  <Activity className="w-4 h-4 text-zinc-400 group-hover:text-white transition-colors" />
+                  <span>See how it works</span>
                   <ChevronRight className="w-3.5 h-3.5 text-zinc-500 group-hover:translate-x-0.5 transition-transform" />
                 </a>
               </div>
@@ -593,70 +576,45 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
         </section>
 
         {/* ------------------------------------------------------------------ */}
-        {/* INTERACTIVE ANIMATED PRODUCT SIMULATOR */}
-        {/* PARALLAX EFFECT 1: Floats upward with parallax depth on scroll */}
+        {/* INTERACTIVE PRODUCT SIMULATOR */}
         {/* ------------------------------------------------------------------ */}
         <section
           id="interactive-simulator"
-          className="px-6 lg:px-14 max-w-[1440px] mx-auto pb-28 scroll-mt-20 relative transition-transform duration-100 ease-out"
-          style={{
-            transform: `translateY(${Math.max(-45, Math.min(45, (scrollY - 420) * -0.07))}px)`
-          }}
+          className="px-6 lg:px-14 max-w-[1360px] mx-auto pb-24 scroll-mt-20 relative"
         >
-          {/* Ambient Parallax Backdrop Glow */}
-          <div
-            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[900px] h-[450px] bg-indigo-600/10 blur-[130px] rounded-full pointer-events-none -z-10"
-            style={{
-              transform: `translate(-50%, -50%) translateY(${(scrollY - 420) * 0.05}px)`
-            }}
-          />
-
-          {/* Resend-Style Curved Dome Banner (Broader than demo box with fair gap) */}
-          <div className="w-full max-w-[1400px] mx-auto mb-20 relative">
-            <div className="rounded-t-[44px] sm:rounded-t-[56px] border-t border-white/[0.18] bg-gradient-to-b from-white/[0.04] via-transparent to-transparent pt-14 pb-8 px-8 text-center relative overflow-hidden">
-              {/* Top soft radial glow matching Image 2 */}
-              <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[680px] h-24 bg-white/[0.07] blur-3xl pointer-events-none rounded-full -translate-y-1/2" />
-              <p className="text-sm sm:text-base text-zinc-300 font-normal leading-relaxed max-w-xl mx-auto">
-                Engineering teams trust SyncState<br className="hidden sm:inline" /> to eliminate architectural drift across every sprint.
+          {/* Curved Top Horizon Banner */}
+          <div className="w-full max-w-[1320px] mx-auto mb-16 relative">
+            <div className="rounded-t-[44px] sm:rounded-t-[56px] border-t border-white/[0.14] bg-gradient-to-b from-white/[0.03] via-transparent to-transparent pt-12 pb-6 px-8 text-center relative overflow-hidden">
+              <p className="text-sm sm:text-base text-zinc-400 font-normal leading-relaxed max-w-xl mx-auto">
+                Built for engineering teams that want decisions to stick across every sprint.
               </p>
             </div>
           </div>
 
           {/* Section Header */}
-          <div className="text-center max-w-3xl mx-auto mb-10">
-            <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
-              Watch SyncState trap drift in 5 steps.
+          <div className="text-center max-w-2xl mx-auto mb-12">
+            <h2 className="text-3xl sm:text-5xl font-extrabold text-white tracking-[-0.035em] leading-[1.08]" style={{ textWrap: 'balance' }}>
+              See how SyncState catches drift in 5 steps.
             </h2>
-            <p className="text-sm sm:text-base text-zinc-400 mt-2">
-              Test how real-time speech triggers instant memory audits, circuit breaker containment, and GitHub issue generation.
+            <p className="text-base sm:text-lg text-zinc-400 mt-4 leading-relaxed max-w-lg mx-auto" style={{ textWrap: 'balance' }}>
+              Pick a scenario to watch a live meeting proposal get checked against past decisions.
             </p>
           </div>
 
-          {/* macOS Chrome Window Frame with Studio Border Glow */}
-          <div className="max-w-[1320px] mx-auto rounded-2xl border border-white/[0.08] bg-[#121314] shadow-2xl overflow-hidden ring-1 ring-white/5 relative">
+          {/* Clean Hairline Console Frame */}
+          <div className="max-w-[1240px] mx-auto rounded-xl border border-white/[0.08] bg-[#0F0F12] overflow-hidden">
 
-            {/* Top macOS Header Bar with View Switcher */}
-            <div className="px-4 py-3 bg-[#050507] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-
-              {/* Traffic Lights & Title */}
-              <div className="flex items-center space-x-2">
-                <div className="w-2.5 h-2.5 rounded-full bg-rose-500/80" />
-                <div className="w-2.5 h-2.5 rounded-full bg-amber-500/80" />
-                <div className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
-                <span className="text-xs font-mono text-zinc-500 pl-3 hidden sm:inline">
-                  syncstate://governance-engine/workspace:core-eng
-                </span>
-              </div>
-
+            {/* Top Bar: Scenarios & Controls */}
+            <div className="px-4 py-3 bg-[#09090B] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               {/* Scenario Selector Tabs */}
-              <div className="flex items-center space-x-1 bg-[#0a0a0c] p-1 rounded-[6px] border border-white/[0.08] text-xs">
+              <div className="flex items-center space-x-1 overflow-x-auto">
                 {(['stack', 'deadlock', 'ownership'] as ScenarioKey[]).map((scenKey) => (
                   <button
                     key={scenKey}
                     onClick={() => handleScenarioChange(scenKey)}
-                    className={`px-2.5 py-1 rounded-[4px] font-mono text-[11px] transition ${activeScenario === scenKey
-                      ? 'bg-white/[0.08] text-white font-medium border border-white/[0.1] shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                    className={`px-3 py-1.5 rounded-[5px] text-xs font-medium transition active:scale-[0.97] whitespace-nowrap ${activeScenario === scenKey
+                      ? 'bg-[#16161A] text-white border border-white/[0.12]'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                       }`}
                   >
                     {scenarios[scenKey].label}
@@ -664,407 +622,329 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
                 ))}
               </div>
 
-              {/* View Mode Toggle: Interactive UI vs Realtime Telemetry Terminal */}
+              {/* Right Controls: Step Playback + View Toggle */}
               <div className="flex items-center space-x-2">
-                <div className="flex items-center bg-[#0a0a0c] p-0.5 rounded-[6px] border border-white/[0.08] text-xs font-mono">
+                <div className="flex items-center space-x-1 border-r border-white/[0.08] pr-2">
+                  <button
+                    onClick={() => setIsPlaying(!isPlaying)}
+                    aria-label={isPlaying ? 'Pause simulation' : 'Play simulation'}
+                    className="p-1.5 rounded-[5px] hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-200 transition active:scale-[0.97]"
+                  >
+                    {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
+                  </button>
+                  <button
+                    onClick={() => setSimStep(0)}
+                    aria-label="Reset simulation"
+                    className="p-1.5 rounded-[5px] hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-200 transition active:scale-[0.97]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center bg-[#121314] p-0.5 rounded-[6px] border border-white/[0.08] text-xs">
                   <button
                     onClick={() => setScreenTab('simulation')}
-                    className={`px-2.5 py-1 rounded-[4px] text-[11px] transition ${screenTab === 'simulation'
-                      ? 'bg-white/[0.08] text-zinc-100 font-medium border border-white/[0.1] shadow-sm'
+                    className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium transition active:scale-[0.97] ${screenTab === 'simulation'
+                      ? 'bg-white/[0.08] text-zinc-100'
                       : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                   >
-                    Interactive Screen
+                    Preview
                   </button>
                   <button
                     onClick={() => setScreenTab('telemetry')}
-                    className={`px-2.5 py-1 rounded-[4px] text-[11px] flex items-center space-x-1 transition ${screenTab === 'telemetry'
-                      ? 'bg-white/[0.08] text-zinc-100 font-medium border border-white/[0.1] shadow-sm'
+                    className={`px-2.5 py-1 rounded-[4px] text-[11px] font-mono flex items-center space-x-1 transition active:scale-[0.97] ${screenTab === 'telemetry'
+                      ? 'bg-white/[0.08] text-zinc-100 font-medium'
                       : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                   >
                     <Terminal className="w-3 h-3 text-zinc-400" />
-                    <span>Telemetry JSON</span>
+                    <span>JSON</span>
                   </button>
                 </div>
               </div>
-
             </div>
 
-            {/* Stepper Progress Bar (Step 0 to 4) */}
-            <div className="bg-[#050507] border-b border-white/[0.08] px-4 py-2 flex items-center justify-between text-xs font-mono overflow-x-auto">
-              <div className="flex items-center space-x-2 sm:space-x-4">
-                {[
-                  { step: 0, label: '1. Ingest' },
-                  { step: 1, label: '2. Ledger Scan' },
-                  { step: 2, label: '3. Collision Trapped' },
-                  { step: 3, label: '4. Decision Sign-off' },
-                  { step: 4, label: '5. GitHub Dispatched' }
-                ].map((item) => (
-                  <button
-                    key={item.step}
-                    onClick={() => handleStepSelect(item.step)}
-                    className={`flex items-center space-x-1.5 py-1 px-2 rounded-[4px] transition whitespace-nowrap ${simStep === item.step
-                      ? 'text-zinc-100 bg-white/[0.08] font-medium border border-white/[0.12]'
-                      : simStep > item.step
-                        ? 'text-zinc-400 hover:text-zinc-200'
-                        : 'text-zinc-600 hover:text-zinc-400'
-                      }`}
-                  >
-                    {simStep > item.step ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <span className={`w-1.5 h-1.5 rounded-full ${simStep === item.step ? 'bg-emerald-400' : 'bg-zinc-700'}`} />
-                    )}
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Play / Pause / Replay Controls */}
-              <div className="flex items-center space-x-2 pl-4">
+            {/* 5-Step Progress Rail */}
+            <div className="bg-[#09090B] border-b border-white/[0.08] px-4 py-2 flex items-center gap-2 sm:gap-5 text-xs overflow-x-auto">
+              {[
+                { step: 0, label: '1. Speech' },
+                { step: 1, label: '2. Ledger check' },
+                { step: 2, label: '3. Conflict flagged' },
+                { step: 3, label: '4. Decision' },
+                { step: 4, label: '5. GitHub issue' }
+              ].map((item) => (
                 <button
-                  onClick={() => setIsPlaying(!isPlaying)}
-                  className="p-1 rounded-[4px] hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-200 transition"
+                  key={item.step}
+                  onClick={() => handleStepSelect(item.step)}
+                  className={`flex items-center space-x-1.5 py-1 px-2.5 rounded-[4px] transition whitespace-nowrap active:scale-[0.97] tabular-nums ${simStep === item.step
+                    ? 'text-white bg-white/[0.08] font-medium'
+                    : simStep > item.step
+                      ? 'text-zinc-400 hover:text-zinc-200'
+                      : 'text-zinc-600 hover:text-zinc-400'
+                    }`}
                 >
-                  {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
+                  {simStep > item.step ? (
+                    <Check className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <span className={`w-1.5 h-1.5 rounded-full ${simStep === item.step ? 'bg-emerald-400' : 'bg-zinc-700'}`} />
+                  )}
+                  <span>{item.label}</span>
                 </button>
-                <button
-                  onClick={() => {
-                    setSimStep(0);
-                  }}
-                  className="p-1 rounded-[4px] hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-200 transition"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              ))}
             </div>
 
             {/* MAIN STAGE CONTENT */}
             {screenTab === 'simulation' ? (
-              <div className="grid grid-cols-1 md:grid-cols-12 min-h-[480px]">
+              <div className="grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-white/[0.08] min-h-[430px]">
 
-                {/* Left Column: Live Audio Stream & Transcript Ingest */}
-                <div className="md:col-span-5 p-5 border-r border-white/[0.08] bg-[#121314] space-y-4 font-mono text-xs flex flex-col justify-between">
-                  <div className="space-y-3">
-
-                    {/* Audio Status Header with Live Equalizer Waves */}
-                    <div className="flex items-center justify-between pb-2 border-b border-white/[0.07]">
-                      <div className="flex items-center space-x-2">
+                {/* Left Column: Meeting Transcript */}
+                <div className="md:col-span-5 p-6 sm:p-7 bg-[#0F0F12] flex flex-col justify-between space-y-6">
+                  <div className="space-y-5">
+                    <div className="flex items-center justify-between pb-3.5 border-b border-white/[0.08]">
+                      <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-400">
+                        Live transcript
+                      </h3>
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
                         <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
-                        <span className="font-mono text-[11px] text-zinc-300 lowercase">
-                          live speech ingest
-                        </span>
-                      </div>
-
-                      {/* Active Animated EQ Waves */}
-                      <div className="flex items-end space-x-1 h-4">
-                        <div className="w-0.5 bg-zinc-400 rounded-full animate-eq-1" />
-                        <div className="w-0.5 bg-zinc-300 rounded-full animate-eq-2" />
-                        <div className="w-0.5 bg-zinc-400 rounded-full animate-eq-3" />
-                        <div className="w-0.5 bg-zinc-300 rounded-full animate-eq-4" />
-                        <div className="w-0.5 bg-zinc-400 rounded-full animate-eq-5" />
-                      </div>
+                        <span>listening</span>
+                      </span>
                     </div>
 
-                    {/* Speaker Turn 1 (Historical anchor) */}
-                    <div className="p-3 rounded-[8px] bg-[#121314] hover:bg-[#1a1b1e] border border-white/[0.08] space-y-1 opacity-70 transition-colors">
-                      <div className="flex justify-between items-center text-[11px]">
-                        <span className="text-zinc-300 font-medium">Alex Rivera (Tech Lead)</span>
-                        <span className="text-zinc-500 font-mono text-[10px]">00:01:10</span>
+                    {/* Earlier Baseline Turn */}
+                    <div className="pb-4 border-b border-white/[0.06] space-y-1.5 opacity-70">
+                      <div className="flex justify-between items-center">
+                        <span className="text-xs font-medium text-zinc-300">
+                          Alex Rivera <span className="text-zinc-500 font-normal">· Tech Lead</span>
+                        </span>
+                        <span className="text-[11px] font-mono text-zinc-500 tabular-nums">00:01:10</span>
                       </div>
-                      <p className="text-zinc-400 font-sans text-xs">
+                      <p className="text-zinc-400 text-[13px] leading-relaxed">
                         "For our core database architecture, we committed to PostgreSQL and signed off the schema baseline."
                       </p>
                     </div>
 
-                    {/* Active Candidate Turn (Triggers Conflict) */}
-                    <div
-                      className={`p-3.5 rounded-[8px] border transition-colors relative bg-[#121314] hover:bg-[#1a1b1e] ${simStep >= 2
-                        ? 'border-rose-500/40'
-                        : simStep === 1
-                          ? 'border-white/[0.16]'
-                          : 'border-white/[0.08]'
-                        }`}
-                    >
-                      <div className="flex justify-between items-center text-[11px] mb-1.5">
-                        <span className="font-medium text-zinc-200 flex items-center space-x-1.5">
-                          <span className={`w-1.5 h-1.5 rounded-full ${simStep >= 2 ? 'bg-rose-400 animate-pulse' : 'bg-emerald-400'}`} />
-                          <span className="text-zinc-100">{currentScen.speaker}</span>
-                          <span className="text-zinc-500 text-[10px]">({currentScen.speakerRole})</span>
+                    {/* Incoming Proposal Turn */}
+                    <div className="space-y-2.5">
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm font-semibold text-white">
+                          {currentScen.speaker} <span className="text-xs font-normal text-zinc-500">· {currentScen.speakerRole}</span>
                         </span>
-                        <span className="text-zinc-500 font-mono text-[10px]">{currentScen.timestamp}</span>
+                        <span className="text-[11px] font-mono text-zinc-500 tabular-nums">{currentScen.timestamp}</span>
                       </div>
 
-                      <p className="text-zinc-300 font-sans text-xs leading-relaxed">
+                      <p className={`text-[15px] font-medium leading-relaxed ${simStep === 2 ? 'text-rose-200' : 'text-zinc-100'}`}>
                         "{currentScen.speechText}"
                       </p>
 
-                      {/* Micro Stage Status */}
-                      <div className="mt-2.5 pt-2 border-t border-white/[0.06] flex items-center justify-between text-[10px] font-mono">
-                        <span className="text-zinc-500">16-bit PCM @ 16kHz</span>
-                        <span className={`${simStep >= 2 ? 'text-rose-400' : 'text-zinc-400'} lowercase`}>
-                          {simStep === 0 && '● capturing audio'}
-                          {simStep === 1 && '● vector auditing'}
-                          {simStep >= 2 && 'drift intercepted'}
-                        </span>
+                      <div className="pt-1 text-xs font-medium">
+                        {simStep === 0 && <span className="text-zinc-500">Capturing transcript turn...</span>}
+                        {simStep === 1 && <span className="text-zinc-300">Checking against Memory Ledger...</span>}
+                        {simStep === 2 && <span className="text-rose-400">Contradicts past decision</span>}
+                        {simStep >= 3 && <span className="text-emerald-400">Reviewed &amp; resolved</span>}
                       </div>
                     </div>
-
                   </div>
 
-                  {/* Micro Footer Status */}
-                  <div className="p-2.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06] text-[11px] text-zinc-400 flex items-center justify-between font-mono">
-                    <span>NLP action binding</span>
-                    <span className="text-emerald-400 lowercase">autonomous</span>
+                  <div className="pt-4 border-t border-white/[0.06] flex items-center justify-between text-xs text-zinc-500">
+                    <span>Speaker-attributed</span>
+                    <span className="font-mono text-[11px] tabular-nums">
+                      Match: {simStep === 0 ? '0%' : simStep === 1 ? '78%' : `${currentScen.matchScore}%`}
+                    </span>
                   </div>
                 </div>
 
-                {/* Right Column: Animated Institutional Memory & Governance Engine */}
-                <div className="md:col-span-7 p-6 bg-[#121314] flex flex-col justify-between space-y-4 relative overflow-hidden">
+                {/* Right Column: Conflict Audit & Action */}
+                <div className="md:col-span-7 p-6 sm:p-7 bg-[#121314] flex flex-col justify-between space-y-5">
+                  <div className="space-y-5">
 
-                  {/* Laser Scanline Effect during Step 1 (Ledger Audit) */}
-                  {simStep === 1 && (
-                    <div className="absolute inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-scanline z-20 pointer-events-none" />
-                  )}
-
-                  <div className="space-y-4">
-
-                    {/* Top Governance Engine Status Pill */}
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center space-x-2">
+                    {/* Status + Headline */}
+                    <div className="pb-4 border-b border-white/[0.08] space-y-1.5">
+                      <div className="flex items-center justify-between">
                         {simStep >= 3 ? (
-                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium lowercase text-emerald-400">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                            <span>governance audit resolved &amp; signed off</span>
+                            <span>Resolved · ready for GitHub</span>
                           </span>
                         ) : simStep === 2 ? (
-                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium lowercase text-rose-400">
-                            <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
-                            <span>architectural collision detected</span>
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-400">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                            <span>Conflict detected</span>
                           </span>
                         ) : simStep === 1 ? (
-                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium lowercase text-zinc-300">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300">
                             <RefreshCw className="w-3 h-3 text-zinc-400 animate-spin" />
-                            <span>scanning institutional memory...</span>
+                            <span>Scanning past decisions...</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium lowercase text-zinc-400">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500">
                             <span className="w-1.5 h-1.5 rounded-full bg-zinc-600" />
-                            <span>institutional memory standby</span>
+                            <span>Standby</span>
                           </span>
                         )}
-                      </div>
 
-                      <div className="font-mono text-zinc-400 bg-[#050507] px-2 py-0.5 rounded-[4px] text-[10px] border border-white/[0.08] flex items-center space-x-1.5">
-                        <span>Vector Match:</span>
-                        <span className={`font-medium ${simStep >= 2 ? 'text-rose-400' : 'text-zinc-200'}`}>
-                          {simStep === 0 ? '0%' : simStep === 1 ? '78%...' : `${currentScen.matchScore}%`}
+                        <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                          {currentScen.historicalId} · {currentScen.historicalDate}
                         </span>
                       </div>
+
+                      <h3 className="text-xl font-semibold tracking-[-0.02em] text-white">
+                        {simStep >= 3
+                          ? 'Conflict Resolved — Ready to Dispatch'
+                          : simStep === 2
+                            ? currentScen.collisionType
+                              .split('_')
+                              .map((w) => w.charAt(0) + w.slice(1).toLowerCase())
+                              .join(' ')
+                            : simStep === 1
+                              ? 'Auditing Proposal Against Ledger'
+                              : 'Waiting for Incoming Proposal'}
+                      </h3>
                     </div>
 
-                    {/* Step 1 & 2: Conflict Containment Card */}
-                    <div
-                      className={`p-4 rounded-[10px] transition-all space-y-3 border bg-[#121314] hover:bg-[#1a1b1e] ${simStep >= 3
-                        ? 'border-emerald-500/30'
-                        : simStep === 2
-                          ? 'border-rose-500/40 shadow-lg shadow-black/40'
-                          : 'border-white/[0.08]'
-                        }`}
-                    >
-                      {/* Badge & Ref ID */}
-                      <div className="flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium lowercase text-rose-400">
-                          <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                          <span>{currentScen.collisionType.replace(/_/g, ' ').toLowerCase()}</span>
+                    {/* Side-by-Side Comparison */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 border border-white/[0.08] rounded-[8px] bg-[#09090B] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08]">
+                      <div className="p-4">
+                        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-500 block mb-2">
+                          Past agreement
                         </span>
-                        <span className="text-[10px] font-mono text-zinc-500">
-                          Matched Against {currentScen.historicalId} ({currentScen.historicalDate})
-                        </span>
-                      </div>
-
-                      {/* Past Agreement vs New Proposal Comparison */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                        <div className="p-3 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06]">
-                          <span className="text-[10px] font-mono text-zinc-500 lowercase block mb-1">
-                            locked institutional baseline
-                          </span>
-                          <p className="text-zinc-200 font-sans leading-relaxed text-xs">
-                            {currentScen.historicalStance}
-                          </p>
-                        </div>
-                        <div
-                          className={`p-3 rounded-[6px] border transition ${simStep >= 2
-                            ? 'bg-rose-500/5 border-rose-500/20 text-rose-200'
-                            : 'bg-[#0a0a0c] border-white/[0.06] text-zinc-300'
-                            }`}
-                        >
-                          <span className="text-[10px] font-mono text-rose-400/90 lowercase block mb-1">
-                            new meeting proposal
-                          </span>
-                          <p className="font-sans leading-relaxed text-xs">
-                            "{currentScen.speechText}"
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* AI Agent Audit Explanation */}
-                      <div className="text-xs p-3 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06] flex items-start space-x-2">
-                        <Shield className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
-                        <p className="text-xs leading-relaxed text-zinc-300">
-                          <strong className="text-zinc-100 font-medium">Audit:</strong> {currentScen.auditExplanation}
+                        <p className="text-zinc-100 leading-relaxed text-[13px] font-medium">
+                          {currentScen.historicalStance}
                         </p>
                       </div>
-
-                      {/* Interactive Action Buttons */}
-                      <div className="flex items-center justify-between pt-1">
-                        <span className="text-[11px] font-mono text-zinc-500">
-                          Governance action required
+                      <div className={`p-4 ${simStep === 2 ? 'bg-rose-500/[0.04]' : ''}`}>
+                        <span className={`text-[11px] font-semibold uppercase tracking-[0.06em] block mb-2 ${simStep >= 2 ? 'text-rose-400' : 'text-zinc-500'}`}>
+                          New proposal
                         </span>
-                        <div className="flex items-center space-x-2 text-xs">
-                          <button
-                            onClick={() => handleStepSelect(0)}
-                            className="px-3 py-1.5 rounded-[5px] bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.08] font-medium transition"
-                          >
-                            Discard
-                          </button>
-                          <button
-                            onClick={handleManualOverride}
-                            className={`px-3 py-1.5 rounded-[5px] font-medium transition flex items-center space-x-1.5 ${simStep >= 3
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : 'bg-zinc-100 hover:bg-white text-zinc-950 shadow-sm'
-                              }`}
-                          >
-                            {simStep >= 3 ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Override Approved</span>
-                              </>
-                            ) : (
-                              <span>Approve Override RFC</span>
-                            )}
-                          </button>
-                        </div>
+                        <p className="text-zinc-300 leading-relaxed text-[13px]">
+                          "{currentScen.speechText}"
+                        </p>
                       </div>
-
                     </div>
 
-                    {/* Step 4: Dispatched GitHub Issue Preview */}
+                    {/* Plain-English Explanation */}
+                    <div className="flex items-start space-x-2.5 text-sm text-zinc-400 leading-relaxed">
+                      <Shield className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
+                      <p>{currentScen.auditExplanation}</p>
+                    </div>
+
+                    {/* Action Row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <span className="text-xs font-medium text-zinc-400">
+                        {simStep >= 3 ? 'Decision recorded in ledger' : 'Choose how to resolve'}
+                      </span>
+                      <div className="flex items-center space-x-2 text-xs">
+                        <button
+                          onClick={() => handleStepSelect(0)}
+                          className="px-3.5 py-1.5 rounded-[5px] bg-[#16161A] hover:bg-[#1E1E24] text-zinc-300 border border-white/[0.08] font-medium transition active:scale-[0.97]"
+                        >
+                          Discard
+                        </button>
+                        <button
+                          onClick={handleManualOverride}
+                          className={`px-3.5 py-1.5 rounded-[5px] font-medium transition flex items-center space-x-1.5 active:scale-[0.97] ${simStep >= 3
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-white hover:bg-zinc-200 text-black'
+                            }`}
+                        >
+                          {simStep >= 3 ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Override approved</span>
+                            </>
+                          ) : (
+                            <span>Approve override</span>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Dispatched GitHub Issue (Step 4) */}
                     {simStep >= 4 && (
-                      <div className="p-4 rounded-[10px] bg-[#121314] hover:bg-[#1a1b1e] border border-emerald-500/20 space-y-2 transition-colors">
-                        <div className="flex items-center justify-between text-xs font-mono">
-                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium lowercase text-emerald-400">
-                            <GitPullRequest className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>github issue auto-dispatched</span>
-                          </span>
-                          <span className="text-zinc-400 text-[11px] font-mono">
-                            ✓ #{currentScen.githubIssueId} created
-                          </span>
+                      <div className="pt-4 border-t border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center space-x-2 text-zinc-100 font-medium">
+                          <GitPullRequest className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span className="font-mono text-emerald-400 tabular-nums">#{currentScen.githubIssueId}</span>
+                          <span className="truncate">{currentScen.githubIssueTitle}</span>
                         </div>
-                        <div className="text-xs font-medium text-zinc-100">
-                          {currentScen.githubIssueTitle}
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 pt-1 border-t border-white/[0.05]">
-                          <span>Assignee: <strong className="text-zinc-200 font-normal">{currentScen.githubAssignee}</strong></span>
-                          <span className="text-zinc-500">Repo: {currentScen.githubRepo}</span>
-                        </div>
+                        <span className="font-mono text-[11px] text-zinc-500 shrink-0">
+                          {currentScen.githubAssignee} · {currentScen.githubRepo}
+                        </span>
                       </div>
                     )}
-
                   </div>
 
-                  {/* Circuit Breaker Dispatch Bar */}
-                  <div
-                    className={`p-3 rounded-[8px] border flex items-center justify-between text-xs font-mono transition bg-[#121314] hover:bg-[#1a1b1e] ${simStep >= 3
-                      ? 'border-emerald-500/30 text-emerald-300'
-                      : simStep === 2
-                        ? 'border-rose-500/40 text-rose-300'
-                        : 'border-white/[0.08] text-zinc-400'
-                      }`}
-                  >
+                  {/* Bottom Gate Bar */}
+                  <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between text-xs">
                     <div className="flex items-center space-x-2">
                       {simStep >= 3 ? (
                         <>
                           <Unlock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          <span className="text-emerald-300 lowercase">
-                            circuit breaker: unlocked (github sync active)
-                          </span>
+                          <span className="text-emerald-400 font-medium">Unlocked · GitHub sync active</span>
                         </>
                       ) : (
                         <>
-                          <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                          <span className="text-rose-300 lowercase">
-                            circuit breaker: locked (1 collision pending review)
-                          </span>
+                          <Lock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <span className="text-zinc-400">Locked until conflict is resolved</span>
                         </>
                       )}
                     </div>
 
                     <button
                       onClick={handleTryApp}
-                      className="px-3 py-1 rounded-[5px] bg-white/[0.08] hover:bg-white/[0.12] text-zinc-200 font-medium text-xs border border-white/[0.1] transition shrink-0 ml-2"
+                      className="px-3.5 py-1.5 rounded-[5px] bg-[#16161A] hover:bg-[#1E1E24] text-zinc-200 font-medium text-xs border border-white/[0.1] transition active:scale-[0.97] shrink-0"
                     >
-                      Open Live Console
+                      Open Console
                     </button>
                   </div>
-
                 </div>
 
               </div>
             ) : (
-              /* REALTIME TELEMETRY EVENT STREAM TAB (Resend Inspired) */
-              <div className="p-6 bg-zinc-950 font-mono text-xs space-y-4 min-h-[480px] flex flex-col justify-between">
+              /* REALTIME TELEMETRY EVENT STREAM TAB */
+              <div className="p-6 bg-[#09090B] font-mono text-xs space-y-4 min-h-[420px] flex flex-col justify-between">
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                  <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
                     <div className="flex items-center space-x-2">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                      <span className="text-zinc-200 font-semibold">Resend-Grade Audit Event Stream</span>
-                      <span className="text-zinc-500 text-[11px]">// real-time event pipeline</span>
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      <span className="text-zinc-200 font-medium">Governance Audit Event Stream</span>
                     </div>
                     <button
                       onClick={copyTelemetry}
-                      className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition text-[11px]"
+                      className="flex items-center space-x-1.5 px-2.5 py-1 rounded-[5px] bg-[#16161A] hover:bg-[#1E1E24] border border-white/[0.08] text-zinc-300 transition text-[11px] active:scale-[0.97]"
                     >
                       {copiedLog ? <CheckCheck className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedLog ? 'Copied JSON!' : 'Copy Event Payload'}</span>
+                      <span>{copiedLog ? 'Copied' : 'Copy JSON'}</span>
                     </button>
                   </div>
 
-                  {/* Terminal JSON Block */}
-                  <pre className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800/80 text-[11px] text-zinc-300 overflow-x-auto leading-relaxed">
+                  <pre className="p-4 rounded-[8px] bg-[#0F0F12] border border-white/[0.08] text-[11px] text-zinc-300 overflow-x-auto leading-relaxed">
                     <code>
                       {`{\n`}
-                      {`  "event_id": "evt_${Math.random().toString(36).substring(2, 9)}",\n`}
-                      {`  "timestamp": "${new Date().toISOString()}",\n`}
+                      {`  "event_id": "evt_${currentScen.id}_${simStep}",\n`}
                       {`  "pipeline_stage": "${['INGESTION', 'MEMORY_SCAN', 'COLLISION_TRAPPED', 'RESOLVED', 'GITHUB_DISPATCHED'][simStep]}",\n`}
                       {`  "scenario": "${currentScen.id}",\n`}
-                      {`  "speaker": {\n`}
-                      {`    "name": "${currentScen.speaker}",\n`}
-                      {`    "role": "${currentScen.speakerRole}",\n`}
-                      {`    "timestamp": "${currentScen.timestamp}"\n`}
-                      {`  },\n`}
+                      {`  "speaker": "${currentScen.speaker} (${currentScen.speakerRole})",\n`}
                       {`  "transcript_text": "${currentScen.speechText}",\n`}
                       {`  "audit_engine": {\n`}
-                      {`    "vector_similarity": ${currentScen.matchScore / 100},\n`}
+                      {`    "similarity": ${currentScen.matchScore / 100},\n`}
                       {`    "collision_type": "${currentScen.collisionType}",\n`}
-                      {`    "historical_baseline_ref": "${currentScen.historicalId}",\n`}
-                      {`    "circuit_breaker": "${simStep >= 3 ? 'BYPASSED_RESOLVED' : 'ENGAGED_LOCKED'}"\n`}
+                      {`    "historical_ref": "${currentScen.historicalId}",\n`}
+                      {`    "gate_status": "${simStep >= 3 ? 'UNLOCKED' : 'LOCKED'}"\n`}
                       {`  },\n`}
-                      {`  "downstream_dispatch": {\n`}
-                      {`    "target": "GitHub Issues",\n`}
-                      {`    "issue_id": "${currentScen.githubIssueId}",\n`}
-                      {`    "issue_title": "${currentScen.githubIssueTitle}",\n`}
-                      {`    "status": "${simStep >= 4 ? 'DISPATCHED_TO_GITHUB_API_200_OK' : 'PENDING_RESOLVE'}"\n`}
+                      {`  "github_dispatch": {\n`}
+                      {`    "issue_id": "#${currentScen.githubIssueId}",\n`}
+                      {`    "title": "${currentScen.githubIssueTitle}",\n`}
+                      {`    "status": "${simStep >= 4 ? 'DISPATCHED' : 'PENDING'}"\n`}
                       {`  }\n`}
                       {`}`}
                     </code>
                   </pre>
                 </div>
 
-                <div className="p-3 rounded-lg bg-zinc-900/40 border border-zinc-800 text-[11px] text-zinc-400 flex items-center justify-between">
-                  <span>Stream Protocol: WebSockets + Server-Sent Events</span>
-                  <span className="text-indigo-400 font-mono">Status: 200 OK • Stream Active</span>
+                <div className="pt-3 border-t border-white/[0.08] text-[11px] text-zinc-500 flex items-center justify-between">
+                  <span>SSE + WebSocket event stream</span>
+                  <span className="text-emerald-400">200 OK</span>
                 </div>
               </div>
             )}
@@ -1074,437 +954,441 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
         </section>
 
         {/* ------------------------------------------------------------------ */}
-        {/* NEW SECTION: INTERACTIVE INSTITUTIONAL MEMORY LEDGER EXPLORER */}
-        {/* The persistent source of truth where past consensus is indexed */}
+        {/* MEMORY LEDGER: LAYMAN DEFINITION + ON-DEMAND EXAMPLES */}
         {/* ------------------------------------------------------------------ */}
-        <section id="institutional-memory" className="py-24 px-6 lg:px-14 max-w-[1360px] mx-auto relative z-10 scroll-mt-20">
+        <section id="institutional-memory" className="py-20 px-6 lg:px-14 max-w-[1320px] mx-auto relative z-10 scroll-mt-20">
 
-          {/* Section Header */}
-          <div className="text-center max-w-3xl mx-auto mb-12">
-            <h2 className="text-3xl sm:text-5xl font-extrabold text-white tracking-tight">
-              Architecture shouldn't live in forgotten meeting recordings.
+          {/* Layman Definition Header (Direct statement, no question) */}
+          <div className="max-w-3xl mx-auto text-center mb-12">
+            <h2 className="text-3xl sm:text-5xl font-extrabold text-white tracking-[-0.035em] leading-[1.08]" style={{ textWrap: 'balance' }}>
+              Memory Ledger
             </h2>
-            <p className="text-sm sm:text-base text-zinc-400 mt-3 max-w-2xl mx-auto leading-relaxed">
-              SyncState indexes every technical agreement, release freeze, and contract into an immutable decision graph. When someone proposes a contradictory stance weeks later, the collision engine flags it instantly.
+            <p className="text-base sm:text-lg text-zinc-400 mt-3.5 leading-relaxed">
+              Your team's searchable logbook of past meeting decisions. Every agreement is saved with who said it and when, so new proposals are automatically checked against what you already decided.
             </p>
           </div>
 
-          {/* Main Ledger UI Frame */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#121314] shadow-2xl overflow-hidden ring-1 ring-white/5 relative">
-
-            {/* Top Toolbar: Search Input + Category Filter Tabs */}
-            <div className="p-4 sm:p-5 bg-[#050507] border-b border-white/[0.08] flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
-
-              {/* Category Filter Pills */}
-              <div className="flex items-center space-x-1 bg-[#0a0a0c] p-1 rounded-[6px] border border-white/[0.08] overflow-x-auto pb-1 md:pb-0 scrollbar-none text-xs">
-                {[
-                  { key: 'all', label: 'All Decisions', count: 4 },
-                  { key: 'database', label: 'Database Architecture', count: 1 },
-                  { key: 'timeline', label: 'Release Milestones', count: 1 },
-                  { key: 'api', label: 'API Contracts', count: 1 },
-                  { key: 'security', label: 'Security & Auth', count: 1 }
-                ].map((tab) => (
-                  <button
-                    key={tab.key}
-                    onClick={() => setLedgerCategory(tab.key as any)}
-                    className={`px-3 py-1.5 rounded-[5px] text-xs font-mono transition-all whitespace-nowrap flex items-center space-x-1.5 ${ledgerCategory === tab.key
-                      ? 'bg-white/[0.08] text-white font-medium border border-white/[0.1] shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                  >
-                    <span>{tab.label}</span>
-                    <span className="text-[10px] px-1.5 py-0.2 rounded-[4px] bg-white/[0.06] text-zinc-400 font-normal">
-                      {tab.count}
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Real-time Search Bar */}
-              <div className="relative min-w-[240px] sm:min-w-[280px]">
-                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={ledgerSearch}
-                  onChange={(e) => setLedgerSearch(e.target.value)}
-                  placeholder="Search decisions, speakers, quotes..."
-                  className="w-full pl-9 pr-3 py-1.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.08] focus:border-white/[0.2] focus:outline-none text-xs text-zinc-200 placeholder:text-zinc-500 font-mono transition"
-                />
-                {ledgerSearch && (
-                  <button
-                    onClick={() => setLedgerSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 text-xs font-mono"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
-
+          {/* Concise 3-Step Hairline Strip */}
+          <div className="grid grid-cols-1 md:grid-cols-3 border border-white/[0.08] rounded-xl bg-[#0F0F12] divide-y md:divide-y-0 md:divide-x divide-white/[0.08] mb-8">
+            <div className="p-6 sm:p-7">
+              <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-zinc-500 tabular-nums mb-2">01 · Saved with proof</div>
+              <h3 className="text-base sm:text-lg font-semibold text-white tracking-[-0.015em] mb-1.5">Every decision stays traceable</h3>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Agreements are logged with the speaker's name, date, and exact quote from the transcript.
+              </p>
             </div>
+            <div className="p-6 sm:p-7">
+              <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-zinc-500 tabular-nums mb-2">02 · Checked automatically</div>
+              <h3 className="text-base sm:text-lg font-semibold text-white tracking-[-0.015em] mb-1.5">New proposals are audited</h3>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                If a teammate suggests something that contradicts an older rule, SyncState flags it before work starts.
+              </p>
+            </div>
+            <div className="p-6 sm:p-7">
+              <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-zinc-500 tabular-nums mb-2">03 · Linked to tasks</div>
+              <h3 className="text-base sm:text-lg font-semibold text-white tracking-[-0.015em] mb-1.5">Handoffs stay connected</h3>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Follow-up tasks and owner changes stay linked across meetings and sync cleanly to GitHub.
+              </p>
+            </div>
+          </div>
 
-            {/* Split Screen: Left Decision List (5 cols) + Right Deep Inspection (7 cols) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.08]">
+          {/* On-Demand Examples Toggle */}
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => setShowLedgerExamples((prev) => !prev)}
+              aria-expanded={showLedgerExamples}
+              className="inline-flex items-center space-x-2 px-4 py-2 rounded-full bg-[#16161A] hover:bg-[#1E1E24] border border-white/[0.1] text-xs font-mono text-zinc-200 transition active:scale-[0.97]"
+            >
+              <span>{showLedgerExamples ? 'Hide live examples' : 'See live examples (4 decisions & handoffs)'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-zinc-400 transition-transform duration-200 ${showLedgerExamples ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </div>
 
-              {/* Left Column: Decision Cards List (Interactive) */}
-              <div className="lg:col-span-5 p-4 sm:p-5 space-y-2.5 max-h-[640px] overflow-y-auto bg-[#121314]">
-                <div className="flex items-center justify-between text-xs font-mono text-zinc-400 pb-2 px-1">
-                  <span className="text-[11px] text-zinc-400">Indexed consensus stances</span>
-                  <span className="text-zinc-500 text-[10px]">{filteredDecisions.length} records</span>
-                </div>
+          {/* On-Demand Interactive Ledger + Action Lineage */}
+          {showLedgerExamples && (
+            <div className="mt-8 space-y-8">
+              <div className="rounded-xl border border-white/[0.08] bg-[#121314] overflow-hidden relative">
 
-                {filteredDecisions.length === 0 ? (
-                  <div className="text-center py-12 text-zinc-500 text-xs font-mono">
-                    No decisions matched "{ledgerSearch}".
-                  </div>
-                ) : (
-                  filteredDecisions.map((dec) => {
-                    const isSelected = activeDecision.id === dec.id;
-                    return (
-                      <div
-                        key={dec.id}
-                        onClick={() => setSelectedDecisionId(dec.id)}
-                        className={`p-3.5 rounded-[8px] border text-left cursor-pointer transition-colors relative group ${isSelected
-                          ? 'bg-[#1a1b1e] border-white/[0.16] shadow-sm'
-                          : 'bg-[#121314] hover:bg-[#1a1b1e] border-white/[0.06]'
+                {/* Top Toolbar: Search Input + Category Filter Tabs */}
+                <div className="p-4 sm:p-5 bg-[#09090B] border-b border-white/[0.08] flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+
+                  {/* Category Filter Pills */}
+                  <div className="flex items-center space-x-1 bg-[#121314] p-1 rounded-[6px] border border-white/[0.08] overflow-x-auto pb-1 md:pb-0 scrollbar-none text-xs">
+                    {[
+                      { key: 'all', label: 'All Decisions', count: 4 },
+                      { key: 'database', label: 'Database', count: 1 },
+                      { key: 'timeline', label: 'Milestones', count: 1 },
+                      { key: 'api', label: 'API', count: 1 },
+                      { key: 'security', label: 'Security', count: 1 }
+                    ].map((tab) => (
+                      <button
+                        key={tab.key}
+                        onClick={() => setLedgerCategory(tab.key as any)}
+                        className={`px-3 py-1.5 rounded-[5px] text-xs font-mono transition-all whitespace-nowrap flex items-center space-x-1.5 active:scale-[0.97] ${ledgerCategory === tab.key
+                          ? 'bg-white/[0.08] text-white font-medium border border-white/[0.1]'
+                          : 'text-zinc-400 hover:text-zinc-200'
                           }`}
                       >
-                        {/* Top Metadata */}
-                        <div className="flex items-center justify-between gap-2 mb-1.5">
-                          <span className="text-[10px] font-mono text-zinc-400 lowercase">
-                            {dec.categoryLabel}
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] lowercase text-emerald-400/90">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                            <span>{dec.status.toLowerCase()}</span>
-                          </span>
+                        <span>{tab.label}</span>
+                        <span className="text-[10px] px-1.5 py-0.2 rounded-[4px] bg-white/[0.06] text-zinc-400 font-normal tabular-nums">
+                          {tab.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Real-time Search Bar */}
+                  <div className="relative min-w-[240px] sm:min-w-[280px]">
+                    <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={ledgerSearch}
+                      onChange={(e) => setLedgerSearch(e.target.value)}
+                      placeholder="Search decisions, speakers, quotes..."
+                      className="w-full pl-9 pr-3 py-1.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.08] focus:border-white/[0.2] focus:outline-none text-xs text-zinc-200 placeholder:text-zinc-500 font-mono transition"
+                    />
+                    {ledgerSearch && (
+                      <button
+                        onClick={() => setLedgerSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 text-xs font-mono"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                </div>
+
+                {/* Split Screen: Left Decision List (5 cols) + Right Deep Inspection (7 cols) */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.08]">
+
+                  {/* Left Column: Decision Cards List (Interactive) */}
+                  <div className="lg:col-span-5 p-4 sm:p-5 space-y-2.5 max-h-[640px] overflow-y-auto bg-[#121314]">
+                    <div className="flex items-center justify-between text-xs font-mono text-zinc-400 pb-2 px-1">
+                      <span className="text-[11px] text-zinc-400">Indexed consensus stances</span>
+                      <span className="text-zinc-500 text-[10px]">{filteredDecisions.length} records</span>
+                    </div>
+
+                    {filteredDecisions.length === 0 ? (
+                      <div className="text-center py-12 text-zinc-500 text-xs font-mono">
+                        No decisions matched "{ledgerSearch}".
+                      </div>
+                    ) : (
+                      filteredDecisions.map((dec) => {
+                        const isSelected = activeDecision.id === dec.id;
+                        return (
+                          <div
+                            key={dec.id}
+                            onClick={() => setSelectedDecisionId(dec.id)}
+                            className={`p-3.5 rounded-[8px] border text-left cursor-pointer transition-colors relative group ${isSelected
+                              ? 'bg-[#1a1b1e] border-white/[0.16] shadow-sm'
+                              : 'bg-[#121314] hover:bg-[#1a1b1e] border-white/[0.06]'
+                              }`}
+                          >
+                            {/* Top Metadata */}
+                            <div className="flex items-center justify-between gap-2 mb-1.5">
+                              <span className="text-[10px] font-mono text-zinc-400 lowercase">
+                                {dec.categoryLabel}
+                              </span>
+                              <span className="inline-flex items-center gap-1.5 font-mono text-[10px] lowercase text-emerald-400/90">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                <span>{dec.status.toLowerCase()}</span>
+                              </span>
+                            </div>
+
+                            {/* Stance Title */}
+                            <h4 className="text-xs font-medium text-zinc-100 line-clamp-2 mb-2 group-hover:text-white transition">
+                              {dec.title}
+                            </h4>
+
+                            {/* Speaker & Origin */}
+                            <div className="flex items-center justify-between text-[10px] text-zinc-500 font-mono pt-2 border-t border-white/[0.05]">
+                              <span className="text-zinc-400">
+                                {dec.speaker} <span className="text-zinc-600">({dec.speakerRole})</span>
+                              </span>
+                              <span>{dec.meetingDate}</span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Right Column: Deep Inspection Panel */}
+                  <div className="lg:col-span-7 p-6 sm:p-7 bg-[#121314] flex flex-col justify-between space-y-6">
+
+                    {/* Header Information */}
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+                        <div className="flex items-center space-x-2.5">
+                          <div className="w-7 h-7 rounded-[6px] bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300">
+                            <Lock className="w-3.5 h-3.5 text-zinc-300" />
+                          </div>
+                          <div>
+                            <div className="flex items-center space-x-2">
+                              <span className="text-xs font-mono font-medium text-zinc-200">{activeDecision.id}</span>
+                              <span className="text-zinc-600">•</span>
+                              <span className="text-xs font-mono text-zinc-400 lowercase">{activeDecision.categoryLabel}</span>
+                            </div>
+                            <span className="text-[10px] text-zinc-500 font-mono">Origin: {activeDecision.meetingTitle} ({activeDecision.meetingDate})</span>
+                          </div>
                         </div>
 
-                        {/* Stance Title */}
-                        <h4 className="text-xs font-medium text-zinc-100 line-clamp-2 mb-2 group-hover:text-white transition">
-                          {dec.title}
-                        </h4>
-
-                        {/* Speaker & Origin */}
-                        <div className="flex items-center justify-between text-[10px] text-zinc-500 font-mono pt-2 border-t border-white/[0.05]">
-                          <span className="text-zinc-400">
-                            {dec.speaker} <span className="text-zinc-600">({dec.speakerRole})</span>
+                        <div className="flex items-center space-x-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] lowercase text-emerald-400">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                            <span>immutable consensus</span>
                           </span>
-                          <span>{dec.meetingDate}</span>
                         </div>
                       </div>
-                    );
-                  })
-                )}
+
+                      {/* Core Consensus Stance */}
+                      <div className="mt-5">
+                        <span className="text-[10px] font-mono lowercase text-zinc-500 block mb-1">
+                          enforced consensus stance
+                        </span>
+                        <h3 className="text-base sm:text-lg font-medium text-zinc-100 tracking-tight leading-snug">
+                          "{activeDecision.title}"
+                        </h3>
+                      </div>
+
+                      {/* Verbatim Audio Transcript Box */}
+                      <div className="mt-4 p-3.5 rounded-[8px] bg-[#0a0a0c] border border-white/[0.06] relative">
+                        <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 mb-2">
+                          <span className="flex items-center space-x-1.5 text-zinc-400 lowercase">
+                            <Clock className="w-3 h-3 text-zinc-400" />
+                            <span>verbatim transcript evidence [{activeDecision.timestamp}]</span>
+                          </span>
+                          <span>Audio Attributed</span>
+                        </div>
+                        <blockquote className="text-xs font-mono text-zinc-300 italic leading-relaxed pl-3 border-l-2 border-white/[0.15]">
+                          "{activeDecision.verbatimQuote}"
+                        </blockquote>
+                        <div className="mt-2 text-right text-[10px] text-zinc-500 font-mono">
+                          — <strong className="text-zinc-300 font-normal">{activeDecision.speaker}</strong> ({activeDecision.speakerRole})
+                        </div>
+                      </div>
+
+                      {/* Decision Evolution Timeline */}
+                      <div className="mt-5">
+                        <span className="text-[10px] font-mono lowercase text-zinc-500 block mb-2.5">
+                          cross-meeting evolution &amp; audit trail
+                        </span>
+                        <div className="space-y-2.5">
+                          {activeDecision.evolution.map((evo, idx) => (
+                            <div key={idx} className="flex items-start space-x-2.5 text-xs font-mono">
+                              <div className="w-4 h-4 rounded-[3px] bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-400 text-[10px] mt-0.5 shrink-0">
+                                {idx + 1}
+                              </div>
+                              <div className="flex-1 p-2.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06]">
+                                <div className="flex items-center justify-between mb-1">
+                                  <span className="font-medium text-zinc-200 text-xs">{evo.stage}</span>
+                                  <span className="text-[10px] text-zinc-500">{evo.meeting}</span>
+                                </div>
+                                <p className="text-zinc-400 text-[11px] font-sans leading-relaxed">{evo.note}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Downstream Impact & Cryptographic Proof */}
+                    <div className="pt-4 border-t border-white/[0.08] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs font-mono">
+                      <div className="flex items-center space-x-2 text-zinc-300">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-white/[0.04] text-zinc-300 border border-white/[0.08] text-[11px] font-mono">
+                          <GitPullRequest className="w-3 h-3 text-emerald-400" />
+                          <span>github #{activeDecision.githubIssue.id}</span>
+                        </span>
+                        <span className="truncate max-w-[280px] text-zinc-400 text-[11px] font-mono">{activeDecision.githubIssue.title}</span>
+                      </div>
+
+                      <div className="flex items-center space-x-2 text-zinc-500 text-[11px]">
+                        <GitCommit className="w-3.5 h-3.5 text-zinc-400" />
+                        <span>{activeDecision.hash}</span>
+                      </div>
+                    </div>
+
+                  </div>
+
+                </div>
+
               </div>
 
-              {/* Right Column: Deep Inspection Panel */}
-              <div className="lg:col-span-7 p-6 sm:p-7 bg-[#121314] flex flex-col justify-between space-y-6">
-
-                {/* Header Information */}
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+              {/* Action Lineage Feature Showcase */}
+              <div className="mt-8 rounded-2xl border border-white/[0.08] bg-[#121314] p-6 sm:p-8 shadow-xl relative overflow-hidden">
+                <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-6 border-b border-white/[0.08]">
+                  <div>
                     <div className="flex items-center space-x-2.5">
                       <div className="w-7 h-7 rounded-[6px] bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300">
-                        <Lock className="w-3.5 h-3.5 text-zinc-300" />
+                        <GitBranch className="w-3.5 h-3.5 text-zinc-300" />
                       </div>
-                      <div>
-                        <div className="flex items-center space-x-2">
-                          <span className="text-xs font-mono font-medium text-zinc-200">{activeDecision.id}</span>
-                          <span className="text-zinc-600">•</span>
-                          <span className="text-xs font-mono text-zinc-400 lowercase">{activeDecision.categoryLabel}</span>
-                        </div>
-                        <span className="text-[10px] text-zinc-500 font-mono">Origin: {activeDecision.meetingTitle} ({activeDecision.meetingDate})</span>
-                      </div>
+                      <h3 className="text-base font-semibold text-zinc-100 tracking-tight">
+                        Action Lineage &amp; Handoff Audit
+                      </h3>
+                      <span className="font-mono text-[10px] text-zinc-400 bg-white/[0.04] border border-white/[0.06] px-1.5 py-0.5 rounded-[4px]">
+                        Lifecycle Sync
+                      </span>
                     </div>
+                    <p className="text-xs text-zinc-400 mt-1.5 max-w-2xl">
+                      Deliverables don't reset when meetings end. Track commitments across sprints, verify assignee handoffs, and audit status changes with verbatim speaker evidence.
+                    </p>
+                  </div>
 
-                    <div className="flex items-center space-x-2">
-                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] lowercase text-emerald-400">
+                  <button
+                    onClick={handleTryApp}
+                    className="px-3.5 py-1.5 rounded-[6px] text-xs font-medium bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] transition flex items-center space-x-1.5 shrink-0"
+                  >
+                    <span>Launch Lineage in App</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+                  </button>
+                </div>
+
+                {/* Lineage Thread Mockup */}
+                <div className="pt-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
+                  {/* Deliverable 1 */}
+                  <div className="p-4 rounded-[8px] bg-[#0a0a0c] border border-white/[0.06] hover:border-white/[0.12] transition-colors space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium lowercase text-emerald-400">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        <span>immutable consensus</span>
+                        <span>closed</span>
                       </span>
+                      <span className="text-[10px] text-zinc-500">Origin: meeting_1_baseline</span>
+                    </div>
+                    <div className="text-xs font-sans text-zinc-200 font-medium">
+                      Standardize PostgreSQL connection pooling &amp; Prisma migrations
+                    </div>
+                    <div className="border-l-2 border-white/[0.08] pl-3 ml-1 space-y-1 text-[11px] text-zinc-400">
+                      <div className="text-zinc-300">Alex Rivera · meeting_3_ratification</div>
+                      <div className="text-zinc-500 text-[10px] font-sans">Closed deliverable after database stress tests and pooled connections verified.</div>
                     </div>
                   </div>
 
-                  {/* Core Consensus Stance */}
-                  <div className="mt-5">
-                    <span className="text-[10px] font-mono lowercase text-zinc-500 block mb-1">
-                      enforced consensus stance
-                    </span>
-                    <h3 className="text-base sm:text-lg font-medium text-zinc-100 tracking-tight leading-snug">
-                      "{activeDecision.title}"
-                    </h3>
-                  </div>
-
-                  {/* Verbatim Audio Transcript Box */}
-                  <div className="mt-4 p-3.5 rounded-[8px] bg-[#0a0a0c] border border-white/[0.06] relative">
-                    <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 mb-2">
-                      <span className="flex items-center space-x-1.5 text-zinc-400 lowercase">
-                        <Clock className="w-3 h-3 text-zinc-400" />
-                        <span>verbatim transcript evidence [{activeDecision.timestamp}]</span>
+                  {/* Deliverable 2 */}
+                  <div className="p-4 rounded-[8px] bg-[#0a0a0c] border border-white/[0.06] hover:border-white/[0.12] transition-colors space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium lowercase text-indigo-400">
+                        <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
+                        <span>handoff</span>
                       </span>
-                      <span>Audio Attributed</span>
+                      <span className="text-[10px] text-zinc-500">Origin: meeting_1_baseline</span>
                     </div>
-                    <blockquote className="text-xs font-mono text-zinc-300 italic leading-relaxed pl-3 border-l-2 border-white/[0.15]">
-                      "{activeDecision.verbatimQuote}"
-                    </blockquote>
-                    <div className="mt-2 text-right text-[10px] text-zinc-500 font-mono">
-                      — <strong className="text-zinc-300 font-normal">{activeDecision.speaker}</strong> ({activeDecision.speakerRole})
+                    <div className="text-xs font-sans text-zinc-200 font-medium">
+                      JWT Session Migration &amp; Microservice Handoff
                     </div>
-                  </div>
-
-                  {/* Decision Evolution Timeline */}
-                  <div className="mt-5">
-                    <span className="text-[10px] font-mono lowercase text-zinc-500 block mb-2.5">
-                      cross-meeting evolution &amp; audit trail
-                    </span>
-                    <div className="space-y-2.5">
-                      {activeDecision.evolution.map((evo, idx) => (
-                        <div key={idx} className="flex items-start space-x-2.5 text-xs font-mono">
-                          <div className="w-4 h-4 rounded-[3px] bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-400 text-[10px] mt-0.5 shrink-0">
-                            {idx + 1}
-                          </div>
-                          <div className="flex-1 p-2.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06]">
-                            <div className="flex items-center justify-between mb-1">
-                              <span className="font-medium text-zinc-200 text-xs">{evo.stage}</span>
-                              <span className="text-[10px] text-zinc-500">{evo.meeting}</span>
-                            </div>
-                            <p className="text-zinc-400 text-[11px] font-sans leading-relaxed">{evo.note}</p>
-                          </div>
-                        </div>
-                      ))}
+                    <div className="border-l-2 border-white/[0.08] pl-3 ml-1 space-y-1 text-[11px] text-zinc-400">
+                      <div className="text-zinc-300">Rahul Sharma → David Kim · meeting_2_progress</div>
+                      <div className="text-zinc-500 text-[10px] font-sans">Handoff protocol executed: David assumed ownership to accelerate enterprise SSO.</div>
                     </div>
                   </div>
                 </div>
-
-                {/* Downstream Impact & Cryptographic Proof */}
-                <div className="pt-4 border-t border-white/[0.08] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs font-mono">
-                  <div className="flex items-center space-x-2 text-zinc-300">
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-white/[0.04] text-zinc-300 border border-white/[0.08] text-[11px] font-mono">
-                      <GitPullRequest className="w-3 h-3 text-emerald-400" />
-                      <span>github #{activeDecision.githubIssue.id}</span>
-                    </span>
-                    <span className="truncate max-w-[280px] text-zinc-400 text-[11px] font-mono">{activeDecision.githubIssue.title}</span>
-                  </div>
-
-                  <div className="flex items-center space-x-2 text-zinc-500 text-[11px]">
-                    <GitCommit className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>{activeDecision.hash}</span>
-                  </div>
-                </div>
-
-              </div>
-
-            </div>
-
-          </div>
-
-          {/* Action Lineage Feature Showcase */}
-          <div className="mt-8 rounded-2xl border border-white/[0.08] bg-[#121314] p-6 sm:p-8 shadow-xl relative overflow-hidden">
-            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-6 border-b border-white/[0.08]">
-              <div>
-                <div className="flex items-center space-x-2.5">
-                  <div className="w-7 h-7 rounded-[6px] bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300">
-                    <GitBranch className="w-3.5 h-3.5 text-zinc-300" />
-                  </div>
-                  <h3 className="text-base font-semibold text-zinc-100 tracking-tight">
-                    Action Lineage &amp; Handoff Audit
-                  </h3>
-                  <span className="font-mono text-[10px] text-zinc-400 bg-white/[0.04] border border-white/[0.06] px-1.5 py-0.5 rounded-[4px]">
-                    Lifecycle Sync
-                  </span>
-                </div>
-                <p className="text-xs text-zinc-400 mt-1.5 max-w-2xl">
-                  Deliverables don't reset when meetings end. Track commitments across sprints, verify assignee handoffs, and audit status changes with verbatim speaker evidence.
-                </p>
-              </div>
-
-              <button
-                onClick={handleTryApp}
-                className="px-3.5 py-1.5 rounded-[6px] text-xs font-medium bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] transition flex items-center space-x-1.5 shrink-0"
-              >
-                <span>Launch Lineage in App</span>
-                <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
-              </button>
-            </div>
-
-            {/* Lineage Thread Mockup */}
-            <div className="pt-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-              {/* Deliverable 1 */}
-              <div className="p-4 rounded-[8px] bg-[#0a0a0c] border border-white/[0.06] hover:border-white/[0.12] transition-colors space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium lowercase text-emerald-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    <span>closed</span>
-                  </span>
-                  <span className="text-[10px] text-zinc-500">Origin: meeting_1_baseline</span>
-                </div>
-                <div className="text-xs font-sans text-zinc-200 font-medium">
-                  Standardize PostgreSQL connection pooling &amp; Prisma migrations
-                </div>
-                <div className="border-l-2 border-white/[0.08] pl-3 ml-1 space-y-1 text-[11px] text-zinc-400">
-                  <div className="text-zinc-300">Alex Rivera · meeting_3_ratification</div>
-                  <div className="text-zinc-500 text-[10px] font-sans">Closed deliverable after database stress tests and pooled connections verified.</div>
-                </div>
-              </div>
-
-              {/* Deliverable 2 */}
-              <div className="p-4 rounded-[8px] bg-[#0a0a0c] border border-white/[0.06] hover:border-white/[0.12] transition-colors space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium lowercase text-indigo-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
-                    <span>handoff</span>
-                  </span>
-                  <span className="text-[10px] text-zinc-500">Origin: meeting_1_baseline</span>
-                </div>
-                <div className="text-xs font-sans text-zinc-200 font-medium">
-                  JWT Session Migration &amp; Microservice Handoff
-                </div>
-                <div className="border-l-2 border-white/[0.08] pl-3 ml-1 space-y-1 text-[11px] text-zinc-400">
-                  <div className="text-zinc-300">Rahul Sharma → David Kim · meeting_2_progress</div>
-                  <div className="text-zinc-500 text-[10px] font-sans">Handoff protocol executed: David assumed ownership to accelerate enterprise SSO.</div>
-                </div>
               </div>
             </div>
-          </div>
+          )}
 
         </section>
 
         {/* ------------------------------------------------------------------ */}
-        {/* BENTO GRID: FOUR ARCHITECTURAL PILLARS */}
+        {/* CORE CAPABILITIES: 2x2 HAIRLINE GRID */}
         {/* ------------------------------------------------------------------ */}
-        <section id="collision-engine" className="py-24 px-6 lg:px-14 max-w-[1360px] mx-auto relative z-10">
-          <div className="text-center max-w-4xl mx-auto mb-16 relative z-20">
-            <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
-              Four pillars engineered for zero drift.
+        <section id="collision-engine" className="py-20 px-6 lg:px-14 max-w-[1320px] mx-auto relative z-10 scroll-mt-20">
+          <div className="max-w-2xl mx-auto text-center mb-12">
+            <h2 className="text-3xl sm:text-5xl font-extrabold text-white tracking-[-0.035em] leading-[1.08]" style={{ textWrap: 'balance' }}>
+              Four building blocks, zero noise.
             </h2>
+            <p className="text-base sm:text-lg text-zinc-400 mt-3.5 leading-relaxed">
+              Everything required to turn spoken engineering decisions into tracked work.
+            </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 relative z-10">
+          <div className="grid grid-cols-1 md:grid-cols-2 border border-white/[0.08] rounded-xl bg-[#0F0F12] overflow-hidden">
 
-            {/* Bento Card 1: Deep Collision Engine */}
-            <div className="lg:col-span-2 p-8 sm:p-9 rounded-[16px] bg-[#121314] hover:bg-[#15161a] border border-white/[0.08] hover:border-amber-500/30 hover:shadow-[0_0_35px_-8px_rgba(245,158,11,0.14)] transition-all duration-300 relative overflow-hidden group shadow-lg">
-              <div className="w-10 h-10 rounded-[10px] bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400 mb-5 group-hover:scale-105 transition-transform">
-                <AlertTriangle className="w-5 h-5 text-amber-400" />
-              </div>
-              <h3 className="text-xl font-semibold text-zinc-100 mb-2.5">Deep Architectural Collision Engine</h3>
-              <p className="text-sm text-zinc-400 leading-relaxed mb-6">
-                Understands domain semantics rather than naive text matching. Detects tech stack reversals, interface contract inversions (e.g. gRPC vs REST), dependency deadlocks (load testing scheduled before webhook delivery), and feature ownership disputes.
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs font-mono">
-                <div className="p-3.5 rounded-[8px] bg-rose-500/[0.04] border border-rose-500/20 text-zinc-400 hover:border-rose-500/40 hover:bg-rose-500/[0.07] transition-all">
-                  <span className="text-rose-400 block font-medium mb-1 text-xs">Contract Inversion</span>
-                  Prevents breaking protocol shifts without team review.
-                </div>
-                <div className="p-3.5 rounded-[8px] bg-amber-500/[0.04] border border-amber-500/20 text-zinc-400 hover:border-amber-500/40 hover:bg-amber-500/[0.07] transition-all">
-                  <span className="text-amber-400 block font-medium mb-1 text-xs">Dependency Deadlock</span>
-                  Blocks testing tasks that precede deliverable dates.
-                </div>
-                <div className="p-3.5 rounded-[8px] bg-sky-500/[0.04] border border-sky-500/20 text-zinc-400 hover:border-sky-500/40 hover:bg-sky-500/[0.07] transition-all">
-                  <span className="text-sky-400 block font-medium mb-1 text-xs">Owner Dispute</span>
-                  Catches overlapping feature assignments across sprints.
-                </div>
-              </div>
-            </div>
-
-            {/* Bento Card 2: Institutional Memory Ledger Summary */}
-            <div className="p-8 sm:p-9 rounded-[16px] bg-[#121314] hover:bg-[#15161a] border border-white/[0.08] hover:border-indigo-500/30 hover:shadow-[0_0_35px_-8px_rgba(99,102,241,0.14)] transition-all duration-300 flex flex-col justify-between group shadow-lg">
-              <div>
-                <div className="w-10 h-10 rounded-[10px] bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center text-indigo-400 mb-5 group-hover:scale-105 transition-transform">
-                  <Database className="w-5 h-5 text-indigo-400" />
-                </div>
-                <h3 className="text-xl font-semibold text-zinc-100 mb-2.5">Institutional Memory Ledger</h3>
-                <p className="text-sm text-zinc-400 leading-relaxed mb-5">
-                  Persistent SQLite memory that indexes agreements from day one. Every consensus stance is locked with speaker attribution, verbatim quotes, and chronological lineage.
-                </p>
-                <a
-                  href="#institutional-memory"
-                  className="inline-flex items-center space-x-1.5 text-xs font-mono text-indigo-400 hover:text-indigo-300 transition"
+            {/* Cell 1: Conflict Detection */}
+            <div className="p-8 border-b border-white/[0.08] md:border-r hover:bg-[#16161A] transition-colors">
+              <div className="flex items-center justify-between mb-3.5">
+                <span className="text-[11px] font-mono tracking-[0.06em] text-zinc-500 tabular-nums">01</span>
+                <button
+                  type="button"
+                  onClick={() => setShowConflictTypes((prev) => !prev)}
+                  className="text-xs font-mono text-zinc-400 hover:text-zinc-200 transition-colors active:scale-[0.97]"
                 >
-                  <span>Explore Interactive Ledger Timeline</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </a>
+                  {showConflictTypes ? 'Hide types' : 'View conflict types'}
+                </button>
               </div>
-
-              <div className="mt-6 pt-4 border-t border-white/[0.06] flex items-center justify-between text-xs font-mono text-zinc-400">
-                <span>Multi-Workspace Isolation</span>
-                <span className="inline-flex items-center gap-1.5 text-zinc-300 lowercase">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  <span>active</span>
-                </span>
-              </div>
-            </div>
-
-            {/* Bento Card 3: Dual-Engine Live Voice Listener with Active Soundwave */}
-            <div
-              id="live-listener"
-              className="p-8 sm:p-9 rounded-[16px] bg-[#121314] hover:bg-[#15161a] border border-white/[0.08] hover:border-rose-500/30 hover:shadow-[0_0_35px_-8px_rgba(244,63,94,0.14)] transition-all duration-300 flex flex-col justify-between group shadow-lg"
-            >
-              <div>
-                <div className="flex items-center justify-between mb-5">
-                  <div className="w-10 h-10 rounded-[10px] bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-400 group-hover:scale-105 transition-transform">
-                    <Radio className="w-5 h-5 text-rose-400" />
-                  </div>
-                  {/* Miniature Equalizer Waveform */}
-                  <div className="flex items-end space-x-1 h-4">
-                    <div className="w-0.5 bg-rose-400 rounded-full animate-eq-1" />
-                    <div className="w-0.5 bg-rose-300 rounded-full animate-eq-3" />
-                    <div className="w-0.5 bg-rose-400 rounded-full animate-eq-2" />
-                  </div>
-                </div>
-
-                <h3 className="text-xl font-semibold text-zinc-100 mb-2.5">Live Voice Listener</h3>
-                <p className="text-sm text-zinc-400 leading-relaxed">
-                  Runs directly in your browser. Captures 16-bit PCM microphone audio, automatically attributes tasks to named teammates, and filters out noise and small talk.
-                </p>
-              </div>
-
-              <div className="mt-6 pt-4 border-t border-white/[0.06] flex items-center justify-between text-xs font-mono text-zinc-400">
-                <span>Native Browser Audio</span>
-                <span className="inline-flex items-center gap-1.5 text-zinc-300 lowercase">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  <span>active</span>
-                </span>
-              </div>
-            </div>
-
-            {/* Bento Card 4: Bi-Directional Issue Dispatch */}
-            <div
-              id="integrations"
-              className="lg:col-span-2 p-8 sm:p-9 rounded-[16px] bg-[#121314] hover:bg-[#15161a] border border-white/[0.08] hover:border-emerald-500/30 hover:shadow-[0_0_35px_-8px_rgba(16,185,129,0.14)] transition-all duration-300 group shadow-lg"
-            >
-              <div className="w-10 h-10 rounded-[10px] bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400 mb-5 group-hover:scale-105 transition-transform">
-                <GitPullRequest className="w-5 h-5 text-emerald-400" />
-              </div>
-              <h3 className="text-xl font-semibold text-zinc-100 mb-2.5">Automated GitHub Issue Dispatch</h3>
-              <p className="text-sm text-zinc-400 leading-relaxed mb-6">
-                Action items don't stay trapped in meeting transcripts. Staged tasks are cleaned of conversational chatter and posted directly to GitHub repositories with audit receipts and assignee links.
+              <h3 className="text-xl font-semibold tracking-[-0.02em] text-white mb-2">Conflict Detection</h3>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Catches tech stack reversals, schedule slips, and overlapping task owners by comparing new proposals against your team's recorded history.
               </p>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="px-3 py-1.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06] text-xs font-mono text-zinc-300 flex items-center space-x-2">
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Auto-Formatted Issue Markdown</span>
-                </span>
-                <span className="px-3 py-1.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06] text-xs font-mono text-zinc-300 flex items-center space-x-2">
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>GitHub Milestones &amp; Issue Labels</span>
-                </span>
-                <span className="px-3 py-1.5 rounded-[6px] bg-[#0a0a0c] border border-white/[0.06] text-xs font-mono text-zinc-300 flex items-center space-x-2">
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Cryptographic Governance Sign-off</span>
+              {showConflictTypes && (
+                <div className="mt-5 pt-4 border-t border-white/[0.08] grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+                  <div>
+                    <span className="text-rose-400 block mb-0.5">Contract Inversion</span>
+                    <span className="text-zinc-500">Flags breaking API or protocol changes.</span>
+                  </div>
+                  <div>
+                    <span className="text-amber-400 block mb-0.5">Dependency Deadlock</span>
+                    <span className="text-zinc-500">Catches tasks scheduled before prerequisites.</span>
+                  </div>
+                  <div>
+                    <span className="text-sky-400 block mb-0.5">Owner Dispute</span>
+                    <span className="text-zinc-500">Spots overlapping feature assignments.</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Cell 2: Memory Ledger */}
+            <div className="p-8 border-b border-white/[0.08] hover:bg-[#16161A] transition-colors">
+              <div className="flex items-center justify-between mb-3.5">
+                <span className="text-[11px] font-mono tracking-[0.06em] text-zinc-500 tabular-nums">02</span>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-400">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  <span>sqlite backed</span>
                 </span>
               </div>
+              <h3 className="text-xl font-semibold tracking-[-0.02em] text-white mb-2">Memory Ledger</h3>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Stores every approved decision with the speaker's name, timestamp, and exact quote so teams never lose track of why a choice was made.
+              </p>
+            </div>
+
+            {/* Cell 3: Live Voice Listener */}
+            <div id="live-listener" className="p-8 border-b md:border-b-0 md:border-r border-white/[0.08] hover:bg-[#16161A] transition-colors">
+              <div className="flex items-center justify-between mb-3.5">
+                <span className="text-[11px] font-mono tracking-[0.06em] text-zinc-500 tabular-nums">03</span>
+                <span className="text-[11px] font-mono text-zinc-500">browser-native</span>
+              </div>
+              <h3 className="text-xl font-semibold tracking-[-0.02em] text-white mb-2">Live Voice Listener</h3>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Runs directly in your browser to transcribe meeting audio, separate speakers, and filter out small talk before extracting tasks.
+              </p>
+            </div>
+
+            {/* Cell 4: GitHub Issue Dispatch */}
+            <div id="integrations" className="p-8 hover:bg-[#16161A] transition-colors">
+              <div className="flex items-center justify-between mb-3.5">
+                <span className="text-[11px] font-mono tracking-[0.06em] text-zinc-500 tabular-nums">04</span>
+                <span className="text-[11px] font-mono text-zinc-500">human-gated</span>
+              </div>
+              <h3 className="text-xl font-semibold tracking-[-0.02em] text-white mb-2">GitHub Issue Dispatch</h3>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Turns approved action items into clean GitHub issues with assignees, milestones, and direct links back to the original meeting quote.
+              </p>
             </div>
 
           </div>
         </section>
 
         {/* ------------------------------------------------------------------ */}
-        {/* BOTTOM HERO SECTION (Call To Action) - Sentinel Guardian & Resend Obsidian Style */}
+        {/* BOTTOM HERO SECTION (Call To Action) - Sentinel Guardian & Obsidian Style */}
         {/* ------------------------------------------------------------------ */}
         <section className="pt-20 pb-28 px-6 lg:px-14 max-w-6xl mx-auto text-center relative">
-          
+
           {/* Cobalt Sprite: Single-Shader Raytraced Glass Capsule Sentinel */}
           <div className="relative z-20 flex flex-col items-center justify-center -mb-8 sm:-mb-12 pointer-events-auto">
             <CobaltSprite
@@ -1537,7 +1421,7 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
                 Ingest your first meeting transcript or start the live voice listener now. Eliminate forgotten agreements, overlapping tasks, and silent architectural reversals.
               </p>
 
-              {/* Action Button: Resend-style pill */}
+              {/* Action Button */}
               <div className="pt-5 flex flex-col sm:flex-row items-center justify-center gap-4">
                 <button
                   onClick={handleTryApp}
@@ -1555,24 +1439,20 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-white/[0.08] bg-black py-10 px-6 lg:px-14 text-sm text-zinc-400">
-        <div className="max-w-[1380px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-5">
+      <footer className="border-t border-white/[0.08] bg-[#09090B] py-8 px-6 lg:px-14 text-xs text-zinc-500">
+        <div className="max-w-[1320px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center space-x-2.5">
-            <Layers className="w-5 h-5 text-indigo-400" />
             <span className="font-semibold text-zinc-200">SyncState</span>
-            <span>— Autonomous Meeting Governance & Execution Engine</span>
+            <span>·</span>
+            <span>Meeting governance for engineering teams</span>
           </div>
 
-          <div className="flex items-center space-x-7 text-zinc-400 font-mono text-xs">
-            <span className="flex items-center space-x-2 text-emerald-400">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>All Governance Systems Operational</span>
-            </span>
-            <button onClick={() => onNavigate('/login')} className="hover:text-zinc-200 transition">
-              Log in / Sign Up
+          <div className="flex items-center space-x-6 font-mono">
+            <button onClick={() => onNavigate('/login')} className="hover:text-zinc-200 transition active:scale-[0.97]">
+              Log in
             </button>
-            <button onClick={handleTryApp} className="hover:text-zinc-200 transition">
-              Launch App Console
+            <button onClick={handleTryApp} className="hover:text-zinc-200 transition active:scale-[0.97]">
+              Open app
             </button>
           </div>
         </div>

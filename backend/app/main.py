@@ -31,6 +31,16 @@ app.include_router(actions.router)
 app.include_router(digests.router)
 app.include_router(settings_route.router)
 
+@app.get("/")
+async def root():
+    return {
+        "status": "online",
+        "service": "SyncState Agent API",
+        "version": settings.API_VERSION,
+        "health": "/health",
+        "docs": "/docs"
+    }
+
 @app.get("/health")
 async def health_check():
     return {
