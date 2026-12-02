@@ -1,10 +1,12 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from typing import Optional
 from app.config import settings
+from app.security import require_authenticated_user
 import os
 
 router = APIRouter(prefix="/api/settings", tags=["Settings & Credentials"])
+
 
 class SettingsResponse(BaseModel):
     gemini_api_key_configured: bool
@@ -14,6 +16,7 @@ class SettingsResponse(BaseModel):
     linear_configured: bool
     integration_mode: str
 
+
 class SettingsUpdateRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     gemini_model: Optional[str] = None
@@ -22,19 +25,24 @@ class SettingsUpdateRequest(BaseModel):
     linear_api_key: Optional[str] = None
     integration_mode: Optional[str] = None
 
+
 @router.get("", response_model=SettingsResponse)
-async def get_settings():
+async def get_settings(_user_id: str = Depends(require_authenticated_user)):
     return SettingsResponse(
         gemini_api_key_configured=bool(settings.GEMINI_API_KEY),
         gemini_model=settings.GEMINI_MODEL,
         github_configured=bool(settings.GITHUB_TOKEN),
         github_repo=settings.GITHUB_REPO,
         linear_configured=bool(settings.LINEAR_API_KEY),
-        integration_mode=settings.INTEGRATION_MODE
+        integration_mode=settings.INTEGRATION_MODE,
     )
 
+
 @router.post("")
-async def update_settings(payload: SettingsUpdateRequest):
+async def update_settings(
+    payload: SettingsUpdateRequest,
+    _user_id: str = Depends(require_authenticated_user),
+):
     if payload.gemini_api_key is not None:
         settings.GEMINI_API_KEY = payload.gemini_api_key.strip() or None
         os.environ["GEMINI_API_KEY"] = settings.GEMINI_API_KEY or ""
@@ -64,6 +72,5 @@ async def update_settings(payload: SettingsUpdateRequest):
         "message": "Configuration updated successfully.",
         "integration_mode": settings.INTEGRATION_MODE,
         "gemini_active": bool(settings.GEMINI_API_KEY),
-        "github_active": bool(settings.GITHUB_TOKEN)
+        "github_active": bool(settings.GITHUB_TOKEN),
     }
-

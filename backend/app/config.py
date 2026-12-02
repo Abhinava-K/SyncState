@@ -35,6 +35,13 @@ class Settings(BaseConfig):
     GITHUB_TOKEN: Optional[str] = os.getenv("GITHUB_TOKEN", None)
     GITHUB_REPO: str = os.getenv("GITHUB_REPO", "acme-corp/product-roadmap")
     
+    # Security & Auth
+    AUTH_SECRET: str = os.getenv("AUTH_SECRET") or os.urandom(32).hex()
+    ALLOWED_ORIGINS: str = os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,https://syncstate-frontend.onrender.com"
+    )
+
     # Storage
     DATABASE_PATH: str = os.getenv("DATABASE_PATH", "syncstate.db")
 

@@ -26,6 +26,7 @@ import { UserInfo } from '../types';
 import { HeroGearCanvas } from './HeroGearCanvas';
 import { AmbientStageBackground } from './ui/AmbientStageBackground';
 import { CobaltSprite } from './CobaltSprite';
+import GhostFibers from './GhostFibers';
 
 interface Props {
   onNavigate: (path: string) => void;
@@ -544,19 +545,19 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
                 </a>
               </div>
 
-              {/* Metrics & Performance Pills */}
+              {/* Factual Capability Summary Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 pt-7 border-t border-white/[0.08] text-left">
                 <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.08]">
-                  <div className="text-2xl font-bold font-mono text-indigo-400 tracking-tight">0.06s</div>
-                  <div className="text-xs text-zinc-400 mt-1 font-medium">Audit Latency</div>
+                  <div className="text-2xl font-bold font-mono text-indigo-400 tracking-tight">Live</div>
+                  <div className="text-xs text-zinc-400 mt-1 font-medium">Browser Speech</div>
                 </div>
                 <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.08]">
-                  <div className="text-2xl font-bold font-mono text-emerald-400 tracking-tight">100%</div>
-                  <div className="text-xs text-zinc-400 mt-1 font-medium">Deterministic Ledger</div>
+                  <div className="text-2xl font-bold font-mono text-emerald-400 tracking-tight">SQLite</div>
+                  <div className="text-xs text-zinc-400 mt-1 font-medium">Decision Ledger</div>
                 </div>
                 <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.08]">
-                  <div className="text-2xl font-bold font-mono text-purple-400 tracking-tight">5 / 5</div>
-                  <div className="text-xs text-zinc-400 mt-1 font-medium">Collision Precision</div>
+                  <div className="text-2xl font-bold font-mono text-purple-400 tracking-tight">5 Gates</div>
+                  <div className="text-xs text-zinc-400 mt-1 font-medium">Conflict Checks</div>
                 </div>
                 <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.08]">
                   <div className="text-2xl font-bold font-mono text-zinc-200 tracking-tight">GitHub</div>
@@ -1439,22 +1440,106 @@ export const LandingPage: React.FC<Props> = ({ onNavigate, onEnterApp, onOpenLiv
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-white/[0.08] bg-[#09090B] py-8 px-6 lg:px-14 text-xs text-zinc-500">
-        <div className="max-w-[1320px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center space-x-2.5">
-            <span className="font-semibold text-zinc-200">SyncState</span>
-            <span>·</span>
-            <span>Meeting governance for engineering teams</span>
+      <footer className="relative overflow-hidden border-t border-white/[0.08] bg-[#09090B] py-12 px-6 lg:px-14 text-xs text-zinc-500">
+        {/* React Bits GhostFibers WebGL2 background confined to existing footer bounds */}
+        <div className="absolute inset-0 pointer-events-none z-0 opacity-80">
+          <GhostFibers
+            glowColor="#8b5cf6"
+            layers={1}
+            twist={1.25}
+            threads={72}
+            fiberStyle="dots"
+            depthOfField={0.85}
+            hoverEffect="none"
+            intro={true}
+            mouseInteraction={false}
+            pulseOnClick={false}
+            glow={0}
+            foldGlow={0}
+            brightness={0.65}
+            vignette={0.15}
+            rotation={10}
+            perspective={0.25}
+            spread={0.75}
+            volume={0.95}
+            scale={1.45}
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#09090B]/45 via-transparent to-[#09090B]/55" />
+        </div>
+
+        <div className="relative z-10 max-w-[1320px] mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8 pb-10 border-b border-white/[0.08]">
+          <div className="lg:col-span-5 space-y-2.5">
+            <div className="font-semibold text-sm text-zinc-100">SyncState</div>
+            <p className="text-zinc-400 leading-relaxed max-w-xs">
+              Meeting governance for engineering teams. Keep decisions traceable, catch contradictions early, and ship verified GitHub issues.
+            </p>
           </div>
 
-          <div className="flex items-center space-x-6 font-mono">
-            <button onClick={() => onNavigate('/login')} className="hover:text-zinc-200 transition active:scale-[0.97]">
-              Log in
-            </button>
-            <button onClick={handleTryApp} className="hover:text-zinc-200 transition active:scale-[0.97]">
-              Open app
-            </button>
+          <div className="lg:col-span-2 space-y-2.5">
+            <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-zinc-400">Product</div>
+            <ul className="space-y-2">
+              <li>
+                <a href="#interactive-simulator" className="hover:text-zinc-200 transition">Walkthrough</a>
+              </li>
+              <li>
+                <a href="#institutional-memory" className="hover:text-zinc-200 transition">Memory Ledger</a>
+              </li>
+              <li>
+                <a href="#collision-engine" className="hover:text-zinc-200 transition">Capabilities</a>
+              </li>
+              <li>
+                <button type="button" onClick={handleTryApp} className="hover:text-zinc-200 transition active:scale-[0.97]">
+                  Open App
+                </button>
+              </li>
+            </ul>
           </div>
+
+          <div className="lg:col-span-2 space-y-2.5">
+            <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-zinc-400">Resources</div>
+            <ul className="space-y-2">
+              <li>
+                <button type="button" onClick={() => onNavigate('/docs')} className="hover:text-zinc-200 transition active:scale-[0.97]">
+                  Documentation
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/contact')} className="hover:text-zinc-200 transition active:scale-[0.97]">
+                  Contact Us
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/login')} className="hover:text-zinc-200 transition active:scale-[0.97]">
+                  Log in
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div className="lg:col-span-3 space-y-2.5">
+            <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-zinc-400">Security &amp; Legal</div>
+            <ul className="space-y-2">
+              <li>
+                <button type="button" onClick={() => onNavigate('/security')} className="hover:text-zinc-200 transition active:scale-[0.97]">
+                  Security Policy
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/privacy')} className="hover:text-zinc-200 transition active:scale-[0.97]">
+                  Privacy Policy
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/terms')} className="hover:text-zinc-200 transition active:scale-[0.97]">
+                  Terms of Service
+                </button>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="relative z-10 max-w-[1320px] mx-auto pt-6 flex items-center justify-between text-[11px] font-mono text-zinc-500">
+          <span>© 2026 SyncState. All rights reserved.</span>
         </div>
       </footer>
 

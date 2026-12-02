@@ -2,6 +2,7 @@ import sqlite3
 import json
 import uuid
 import hashlib
+import hmac
 import os
 from typing import List, Dict, Any, Optional
 from datetime import datetime
@@ -20,8 +21,15 @@ class Database:
     def _hash_password(self, password: str, salt: Optional[str] = None) -> tuple[str, str]:
         if not salt:
             salt = os.urandom(16).hex()
-        hashed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-        return hashed, salt
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+        return f"pbkdf2${dk.hex()}", salt
+
+    def _verify_password(self, password: str, salt: str, stored_hash: str) -> bool:
+        if stored_hash.startswith("pbkdf2$"):
+            expected, _ = self._hash_password(password, salt)
+            return hmac.compare_digest(expected, stored_hash)
+        legacy = hashlib.sha256((password + salt).encode("utf-8")).hexdigest()
+        return hmac.compare_digest(legacy, stored_hash)
 
     def init_schema(self):
         with self.get_connection() as conn:
@@ -199,6 +207,28 @@ class Database:
                 VALUES (?, ?, ?)
                 """, ("ws_default", user_id, "admin"))
 
+            # Contact & Privacy Requests Table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS contact_submissions (
+                id TEXT PRIMARY KEY,
+                inquiry_type TEXT NOT NULL,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                message TEXT NOT NULL,
+                consent_accepted INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
+
+            # Password Reset Audit Table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS password_resets (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
+
             conn.commit()
 
     # --- Auth & Workspace Methods ---
@@ -246,8 +276,7 @@ class Database:
             if not row:
                 return None
             user_data = dict(row)
-            check_hash, _ = self._hash_password(password, user_data["salt"])
-            if check_hash != user_data["password_hash"]:
+            if not self._verify_password(password, user_data["salt"], user_data["password_hash"]):
                 return None
 
             # Get user's workspaces
@@ -304,6 +333,59 @@ class Database:
             """, (ws_id, user_id, "admin"))
             conn.commit()
             return {"id": ws_id, "name": name, "slug": ws_slug, "role": "admin"}
+
+    def user_has_workspace_access(self, user_id: str, workspace_id: str) -> bool:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM workspace_members WHERE user_id = ? AND workspace_id = ?",
+                (user_id, workspace_id),
+            )
+            return cursor.fetchone() is not None
+
+    def reset_workspace_data(self, workspace_id: str) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            for tbl in ("conflicts", "action_history", "action_items", "decisions", "meetings"):
+                cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (workspace_id,))
+            conn.commit()
+
+    def delete_user_account(self, user_id: str) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM workspaces WHERE owner_id = ?", (user_id,))
+            owned_ws_ids = [r["id"] for r in cursor.fetchall()]
+            for ws_id in owned_ws_ids:
+                for tbl in ("conflicts", "action_history", "action_items", "decisions", "meetings"):
+                    cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (ws_id,))
+                cursor.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (ws_id,))
+                cursor.execute("DELETE FROM workspaces WHERE id = ?", (ws_id,))
+            cursor.execute("DELETE FROM workspace_members WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+
+    def save_contact_submission(self, inquiry_type: str, name: str, email: str, message: str, consent_accepted: bool) -> str:
+        ref_id = f"req_{uuid.uuid4().hex[:10]}"
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO contact_submissions (id, inquiry_type, name, email, message, consent_accepted)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (ref_id, inquiry_type, name, email.lower(), message, 1 if consent_accepted else 0),
+            )
+            conn.commit()
+        return ref_id
+
+    def log_password_reset_request(self, email: str) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO password_resets (id, email) VALUES (?, ?)",
+                (f"rst_{uuid.uuid4().hex[:10]}", email.lower()),
+            )
+            conn.commit()
 
     # --- Meetings ---
     def save_meeting(self, meeting_id: str, title: str, date: str, turns: List[Dict[str, Any]], workspace_id: str = "ws_default"):

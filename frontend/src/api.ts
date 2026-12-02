@@ -10,6 +10,18 @@ export function setActiveWorkspaceId(workspaceId: string): void {
   localStorage.setItem('syncstate_workspace_id', workspaceId);
 }
 
+export function getAuthToken(): string | null {
+  return localStorage.getItem('syncstate_token');
+}
+
+export function setAuthToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem('syncstate_token', token);
+  } else {
+    localStorage.removeItem('syncstate_token');
+  }
+}
+
 export function getStoredUserId(): string | null {
   const userStr = localStorage.getItem('syncstate_user');
   if (!userStr) return null;
@@ -24,11 +36,15 @@ export function getStoredUserId(): string | null {
 export async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const wsId = getActiveWorkspaceId();
   const userId = getStoredUserId();
+  const token = getAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Workspace-Id': wsId,
     ...(options?.headers as Record<string, string> || {}),
   };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   if (userId) {
     headers['X-User-Id'] = userId;
   }
@@ -62,6 +78,26 @@ export const api = {
 
   getMe: () => fetchJson<AuthResponse>('/auth/me'),
 
+  deleteAccount: () => fetchJson<{ status: string; message: string }>('/auth/me', { method: 'DELETE' }),
+
+  forgotPassword: (email: string) =>
+    fetchJson<{ status: string; message: string }>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  submitContact: (payload: {
+    inquiry_type: 'general' | 'security' | 'privacy' | 'enterprise';
+    name: string;
+    email: string;
+    message: string;
+    consent_accepted: boolean;
+  }) =>
+    fetchJson<{ status: string; reference_id: string; message: string }>('/contact', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   createWorkspace: (name: string) =>
     fetchJson<WorkspaceInfo>(`/auth/workspaces?name=${encodeURIComponent(name)}`, {
       method: 'POST',
@@ -87,11 +123,16 @@ export const api = {
     }),
   uploadMeeting: async (formData: FormData): Promise<MeetingIngestResponse> => {
     const wsId = getActiveWorkspaceId();
+    const token = getAuthToken();
+    const headers: Record<string, string> = {
+      'X-Workspace-Id': wsId,
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
     const res = await fetch(`${API_BASE}/meetings/upload`, {
       method: 'POST',
-      headers: {
-        'X-Workspace-Id': wsId,
-      },
+      headers,
       body: formData,
     });
     if (!res.ok) {

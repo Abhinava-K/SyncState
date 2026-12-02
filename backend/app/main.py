@@ -1,11 +1,13 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from typing import Optional
 from app.config import settings
-from app.api.routes import meetings, staging, digests, settings as settings_route, auth, actions
+from app.api.routes import meetings, staging, digests, settings as settings_route, auth, actions, contact
 from app.services.extractor_service import extractor_service
 from app.services.memory_service import memory_service
 from app.services.audit_service import audit_service
 from app.database import db
+from app.security import require_authenticated_user
 import uuid
 
 app = FastAPI(
@@ -14,10 +16,12 @@ app = FastAPI(
     description="SyncState: Meeting-to-Execution Agent with Cross-Meeting Conflict Detection and Institutional Memory."
 )
 
-# Enable CORS for frontend integration
+# Restrict CORS to explicit allowed origins
+allowed_origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
+    allow_origin_regex=r"https://.*\.(onrender\.com|vercel\.app)",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -30,6 +34,7 @@ app.include_router(staging.router)
 app.include_router(actions.router)
 app.include_router(digests.router)
 app.include_router(settings_route.router)
+app.include_router(contact.router)
 
 @app.get("/")
 async def root():
@@ -51,19 +56,18 @@ async def health_check():
     }
 
 @app.post("/api/reset")
-async def reset_database():
+async def reset_database(
+    user_id: str = Depends(require_authenticated_user),
+    x_workspace_id: Optional[str] = Header("ws_default"),
+):
     """
-    Clears all meetings, decisions, action items, and conflicts for a clean slate.
+    Clears meetings, decisions, action items, and conflicts strictly for the authenticated user's active workspace.
     """
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM conflicts")
-        cursor.execute("DELETE FROM action_history")
-        cursor.execute("DELETE FROM action_items")
-        cursor.execute("DELETE FROM decisions")
-        cursor.execute("DELETE FROM meetings")
-        conn.commit()
-    return {"status": "success", "message": "All database records cleared. Clean slate ready!"}
+    ws_id = x_workspace_id or "ws_default"
+    if not db.user_has_workspace_access(user_id, ws_id):
+        raise HTTPException(status_code=403, detail="Access denied to requested workspace.")
+    db.reset_workspace_data(ws_id)
+    return {"status": "success", "message": "Workspace records cleared. Clean slate ready!"}
 
 @app.post("/api/seed")
 async def seed_demo_data():

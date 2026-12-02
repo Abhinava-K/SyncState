@@ -9,7 +9,7 @@ import {
   Loader2,
   AlertCircle,
 } from 'lucide-react';
-import { api, setActiveWorkspaceId } from '../api';
+import { api, setActiveWorkspaceId, setAuthToken } from '../api';
 import { AuthResponse, UserInfo } from '../types';
 import GradientWaves from './GradientWaves';
 
@@ -64,9 +64,11 @@ export const AuthPage: React.FC<Props> = ({
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [keepSignedIn, setKeepSignedIn] = useState(true);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   // Animation DOM refs
   const shutterRef = useRef<HTMLDivElement>(null);
@@ -289,9 +291,15 @@ export const AuthPage: React.FC<Props> = ({
   // Form submit handler
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
     setError(null);
+    setInfoMessage(null);
 
+    if (mode === 'signup' && !acceptedTerms) {
+      setError('Please confirm that you are 16+ and accept the Terms of Service and Privacy Policy.');
+      return;
+    }
+
+    setIsLoading(true);
     try {
       let res: AuthResponse;
       if (mode === 'login') {
@@ -305,6 +313,7 @@ export const AuthPage: React.FC<Props> = ({
         });
       }
 
+      setAuthToken(res.access_token);
       setActiveWorkspaceId(res.active_workspace.id);
       localStorage.setItem('syncstate_user', JSON.stringify(res.user));
       onAuthSuccess(res);
@@ -313,6 +322,21 @@ export const AuthPage: React.FC<Props> = ({
       setError(err.message || `Failed to ${mode === 'login' ? 'sign in' : 'create account'}`);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setError(null);
+    setInfoMessage(null);
+    if (!email.trim() || !email.includes('@')) {
+      setError('Enter your email address above first, then click Forgot password.');
+      return;
+    }
+    try {
+      const res = await api.forgotPassword(email.trim());
+      setInfoMessage(res.message);
+    } catch (err: any) {
+      setError(err.message || 'Unable to process password reset request.');
     }
   };
 
@@ -539,11 +563,16 @@ export const AuthPage: React.FC<Props> = ({
               </p>
             </div>
 
-            {/* Error Message */}
+            {/* Error / Info Message */}
             {error && mode === 'login' && (
               <div className="mb-5 p-3 rounded-[8px] bg-rose-500/10 border border-rose-500/25 flex items-start space-x-2 text-xs text-rose-300">
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <span>{error}</span>
+              </div>
+            )}
+            {infoMessage && mode === 'login' && (
+              <div className="mb-5 p-3 rounded-[8px] bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300">
+                {infoMessage}
               </div>
             )}
 
@@ -606,12 +635,41 @@ export const AuthPage: React.FC<Props> = ({
                 </label>
                 <button
                   type="button"
-                  onClick={() => setError('Password reset instructions sent to your email.')}
+                  onClick={handleForgotPassword}
                   className="text-zinc-400 hover:text-white underline underline-offset-4 decoration-white/25 transition text-xs active:scale-[0.97]"
                 >
                   Forgot password?
                 </button>
               </div>
+
+              {/* Explicit Legal & Age Consent Checkbox */}
+              <label className="flex items-start space-x-2 text-xs text-zinc-400 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 w-3.5 h-3.5 rounded bg-zinc-900 border-zinc-700 text-white focus:ring-white/30"
+                />
+                <span className="leading-relaxed">
+                  I am 16 or older and agree to the{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/terms')}
+                    className="text-zinc-200 underline decoration-white/30 underline-offset-4 hover:text-white"
+                  >
+                    Terms
+                  </button>{' '}
+                  and{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/privacy')}
+                    className="text-zinc-200 underline decoration-white/30 underline-offset-4 hover:text-white"
+                  >
+                    Privacy Policy
+                  </button>
+                  .
+                </span>
+              </label>
 
               {/* Primary CTA Button */}
               <button
@@ -763,6 +821,35 @@ export const AuthPage: React.FC<Props> = ({
                   </p>
                 </div>
               </div>
+
+              {/* Explicit Legal & Age Consent Checkbox */}
+              <label className="flex items-start space-x-2 text-xs text-zinc-400 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 w-3.5 h-3.5 rounded bg-zinc-900 border-zinc-700 text-white focus:ring-white/30"
+                />
+                <span className="leading-relaxed">
+                  I am 16 or older and agree to the{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/terms')}
+                    className="text-zinc-200 underline decoration-white/30 underline-offset-4 hover:text-white"
+                  >
+                    Terms
+                  </button>{' '}
+                  and{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/privacy')}
+                    className="text-zinc-200 underline decoration-white/30 underline-offset-4 hover:text-white"
+                  >
+                    Privacy Policy
+                  </button>
+                  .
+                </span>
+              </label>
 
               {/* Primary CTA Button */}
               <button

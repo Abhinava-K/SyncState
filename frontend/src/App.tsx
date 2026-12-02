@@ -13,6 +13,9 @@ import { LiveMeetingListenerModal } from './components/LiveMeetingListenerModal'
 import { AuthModal } from './components/AuthModal';
 import { LandingPage } from './components/LandingPage';
 import { AuthPage } from './components/AuthPage';
+import { PrivacyPage, TermsPage, SecurityPage } from './components/LegalPages';
+import { DocsPage } from './components/DocsPage';
+import { ContactPage } from './components/ContactPage';
 import { ActionLineageModal } from './components/ActionLineageModal';
 import { CommandPalette } from './components/CommandPalette';
 import { FullTranscriptModal } from './components/FullTranscriptModal';
@@ -83,12 +86,17 @@ export const App: React.FC = () => {
   const approvedCount = currentMeeting?.action_items.filter((a) => a.is_approved).length || 0;
   const unresolvedConflicts = currentMeeting?.conflicts.filter((c) => !c.resolved) || [];
 
-  // URL-backed Routing (/homepage, /auth, /app)
-  type RoutePath = '/homepage' | '/auth' | '/app';
+  // URL-backed Routing (/homepage, /auth, /app, /privacy, /terms, /security, /docs, /contact)
+  type RoutePath = '/homepage' | '/auth' | '/app' | '/privacy' | '/terms' | '/security' | '/docs' | '/contact';
   const getInitialRoute = (): RoutePath => {
     const p = window.location.pathname.toLowerCase();
     if (p === '/auth' || p === '/login' || p === '/signin' || p === '/signup') return '/auth';
     if (p === '/app' || p === '/console' || p === '/workspace') return '/app';
+    if (p === '/privacy') return '/privacy';
+    if (p === '/terms') return '/terms';
+    if (p === '/security') return '/security';
+    if (p === '/docs') return '/docs';
+    if (p === '/contact') return '/contact';
     return '/homepage';
   };
 
@@ -101,6 +109,16 @@ export const App: React.FC = () => {
       target = '/auth';
     } else if (clean === '/app' || clean === '/console' || clean === '/workspace') {
       target = '/app';
+    } else if (clean === '/privacy') {
+      target = '/privacy';
+    } else if (clean === '/terms') {
+      target = '/terms';
+    } else if (clean === '/security') {
+      target = '/security';
+    } else if (clean === '/docs') {
+      target = '/docs';
+    } else if (clean === '/contact') {
+      target = '/contact';
     } else {
       target = '/homepage';
     }
@@ -145,6 +163,7 @@ export const App: React.FC = () => {
   const handleSignOut = () => {
     localStorage.removeItem('syncstate_user');
     localStorage.removeItem('syncstate_workspace_id');
+    localStorage.removeItem('syncstate_token');
     setCurrentUser(null);
     showNotice('success', 'Signed out successfully');
     navigate('/homepage');
@@ -453,6 +472,26 @@ export const App: React.FC = () => {
       showNotice('error', 'Failed to generate weekly digest');
     }
   };
+
+  if (currentRoute === '/privacy') {
+    return <PrivacyPage onNavigate={navigate} />;
+  }
+
+  if (currentRoute === '/terms') {
+    return <TermsPage onNavigate={navigate} />;
+  }
+
+  if (currentRoute === '/security') {
+    return <SecurityPage onNavigate={navigate} />;
+  }
+
+  if (currentRoute === '/docs') {
+    return <DocsPage onNavigate={navigate} />;
+  }
+
+  if (currentRoute === '/contact') {
+    return <ContactPage onNavigate={navigate} />;
+  }
 
   if (currentRoute === '/homepage') {
     return (
