@@ -169,6 +169,53 @@ class Database:
             )
             """)
 
+            # 9. Workspace Speaker Voiceprints (Biometric Opt-In)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS speaker_profiles (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                embedding_json TEXT NOT NULL,
+                sample_count INTEGER DEFAULT 1,
+                total_duration_sec REAL DEFAULT 0.0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(workspace_id, name)
+            )
+            """)
+
+            # 10. Per-Meeting Acoustic Speaker Clusters
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS meeting_speaker_clusters (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                speaker_label TEXT NOT NULL,
+                embedding_json TEXT NOT NULL,
+                sample_count INTEGER DEFAULT 1,
+                total_duration_sec REAL DEFAULT 0.0,
+                matched_profile_name TEXT,
+                confidence REAL DEFAULT 0.0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (meeting_id) REFERENCES meetings (id)
+            )
+            """)
+
+            # 11. Provenance Links between Meetings and Saved Voiceprints (for clean deletion)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS speaker_profile_sources (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                meeting_id TEXT NOT NULL,
+                embedding_json TEXT NOT NULL,
+                sample_count INTEGER DEFAULT 1,
+                duration_sec REAL DEFAULT 0.0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(profile_id, meeting_id)
+            )
+            """)
+
             # Column migrations for existing tables if workspace_id column doesn't exist
             tables = ['meetings', 'decisions', 'action_items', 'conflicts', 'action_history']
             for tbl in tables:
@@ -346,7 +393,7 @@ class Database:
     def reset_workspace_data(self, workspace_id: str) -> None:
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            for tbl in ("conflicts", "action_history", "action_items", "decisions", "meetings"):
+            for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "meetings"):
                 cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (workspace_id,))
             conn.commit()
 
@@ -356,7 +403,7 @@ class Database:
             cursor.execute("SELECT id FROM workspaces WHERE owner_id = ?", (user_id,))
             owned_ws_ids = [r["id"] for r in cursor.fetchall()]
             for ws_id in owned_ws_ids:
-                for tbl in ("conflicts", "action_history", "action_items", "decisions", "meetings"):
+                for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "meetings"):
                     cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspaces WHERE id = ?", (ws_id,))
@@ -423,6 +470,8 @@ class Database:
             return [dict(row) for row in cursor.fetchall()]
 
     def delete_meeting(self, meeting_id: str, workspace_id: Optional[str] = None):
+        from app.services.voiceprint_service import merge_embeddings, normalize_vector
+
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
@@ -431,9 +480,48 @@ class Database:
                OR candidate_decision_id IN (SELECT id FROM decisions WHERE meeting_id = ?) 
                OR historical_decision_id IN (SELECT id FROM decisions WHERE meeting_id = ?)
             """, (meeting_id, meeting_id, meeting_id))
+
+            # Find voiceprint profiles linked to this meeting and purge/recompute them
+            cursor.execute("SELECT DISTINCT profile_id FROM speaker_profile_sources WHERE meeting_id = ?", (meeting_id,))
+            affected_profile_ids = [r["profile_id"] for r in cursor.fetchall()]
+            cursor.execute("DELETE FROM speaker_profile_sources WHERE meeting_id = ?", (meeting_id,))
+
+            for pid in affected_profile_ids:
+                cursor.execute(
+                    "SELECT embedding_json, sample_count, duration_sec FROM speaker_profile_sources WHERE profile_id = ?",
+                    (pid,),
+                )
+                remaining_sources = cursor.fetchall()
+                if not remaining_sources:
+                    cursor.execute("DELETE FROM speaker_profiles WHERE id = ?", (pid,))
+                else:
+                    rebuilt_emb: List[float] = []
+                    total_dur = 0.0
+                    total_cnt = 0
+                    for srow in remaining_sources:
+                        semb = json.loads(srow["embedding_json"] or "[]")
+                        sdur = max(1.0, float(srow["duration_sec"] or 1.0))
+                        scnt = max(1, int(srow["sample_count"] or 1))
+                        if not rebuilt_emb:
+                            rebuilt_emb = normalize_vector(semb)
+                            total_dur = sdur
+                        else:
+                            rebuilt_emb = merge_embeddings(rebuilt_emb, total_dur, semb, sdur)
+                            total_dur += sdur
+                        total_cnt += scnt
+                    cursor.execute(
+                        "UPDATE speaker_profiles SET embedding_json = ?, sample_count = ?, total_duration_sec = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (json.dumps(rebuilt_emb), total_cnt, total_dur, pid),
+                    )
+
+            cursor.execute("DELETE FROM meeting_speaker_clusters WHERE meeting_id = ?", (meeting_id,))
+            cursor.execute("DELETE FROM action_history WHERE meeting_id = ?", (meeting_id,))
             cursor.execute("DELETE FROM action_items WHERE meeting_id = ?", (meeting_id,))
             cursor.execute("DELETE FROM decisions WHERE meeting_id = ?", (meeting_id,))
-            cursor.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
+            if workspace_id:
+                cursor.execute("DELETE FROM meetings WHERE id = ? AND workspace_id = ?", (meeting_id, workspace_id))
+            else:
+                cursor.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
             conn.commit()
 
     # --- Decisions ---
@@ -863,7 +951,7 @@ class Database:
             SELECT a.*, m.title as meeting_title 
             FROM action_items a 
             JOIN meetings m ON a.meeting_id = m.id 
-            WHERE a.workspace_id = ?
+            WHERE a.workspace_id = ? AND (a.status IS NULL OR a.status != 'CLOSED')
             ORDER BY a.deadline ASC
             """, (workspace_id,))
             rows = cursor.fetchall()
@@ -902,5 +990,284 @@ class Database:
             UPDATE conflicts SET resolved = 1, resolution_choice = ? WHERE id = ?
             """, (choice, conflict_id))
             conn.commit()
+
+    # --- Speaker Voiceprints & Acoustic Diarization Clusters ---
+    def get_speaker_profiles(self, workspace_id: str = "ws_default") -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, workspace_id, name, embedding_json, sample_count, total_duration_sec, created_at, updated_at FROM speaker_profiles WHERE workspace_id = ? ORDER BY name ASC",
+                (workspace_id,),
+            )
+            profiles = []
+            for row in cursor.fetchall():
+                d = dict(row)
+                try:
+                    d["embedding"] = json.loads(d.pop("embedding_json") or "[]")
+                except Exception:
+                    d["embedding"] = []
+                profiles.append(d)
+            return profiles
+
+    def upsert_speaker_profile(
+        self,
+        workspace_id: str,
+        name: str,
+        embedding: List[float],
+        duration_sec: float = 0.0,
+        sample_count: int = 1,
+        source_meeting_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from app.services.voiceprint_service import merge_embeddings, normalize_vector
+
+        clean_name = name.strip()
+        norm_emb = normalize_vector(embedding)
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, embedding_json, sample_count, total_duration_sec FROM speaker_profiles WHERE workspace_id = ? AND lower(name) = lower(?)",
+                (workspace_id, clean_name),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                profile_id = existing["id"]
+                if source_meeting_id:
+                    cursor.execute(
+                        """
+                        INSERT INTO speaker_profile_sources (id, profile_id, workspace_id, meeting_id, embedding_json, sample_count, duration_sec)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(profile_id, meeting_id) DO UPDATE SET
+                            embedding_json = excluded.embedding_json,
+                            sample_count = excluded.sample_count,
+                            duration_sec = excluded.duration_sec
+                        """,
+                        (f"sps_{uuid.uuid4().hex[:10]}", profile_id, workspace_id, source_meeting_id, json.dumps(norm_emb), max(1, sample_count), max(0.0, duration_sec)),
+                    )
+                    cursor.execute(
+                        "SELECT embedding_json, sample_count, duration_sec FROM speaker_profile_sources WHERE profile_id = ?",
+                        (profile_id,),
+                    )
+                    sources = cursor.fetchall()
+                    merged = []
+                    new_dur = 0.0
+                    new_samples = 0
+                    for srow in sources:
+                        semb = json.loads(srow["embedding_json"] or "[]")
+                        sdur = max(1.0, float(srow["duration_sec"] or 1.0))
+                        scnt = max(1, int(srow["sample_count"] or 1))
+                        if not merged:
+                            merged = normalize_vector(semb)
+                            new_dur = sdur
+                        else:
+                            merged = merge_embeddings(merged, new_dur, semb, sdur)
+                            new_dur += sdur
+                        new_samples += scnt
+                else:
+                    old_emb = json.loads(existing["embedding_json"] or "[]")
+                    old_dur = float(existing["total_duration_sec"] or 1.0)
+                    merged = merge_embeddings(old_emb, old_dur, norm_emb, max(1.0, duration_sec))
+                    new_samples = int(existing["sample_count"] or 0) + max(1, sample_count)
+                    new_dur = old_dur + max(0.0, duration_sec)
+
+                cursor.execute(
+                    """
+                    UPDATE speaker_profiles
+                    SET name = ?, embedding_json = ?, sample_count = ?, total_duration_sec = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (clean_name, json.dumps(merged), new_samples, new_dur, profile_id),
+                )
+            else:
+                profile_id = f"spk_{uuid.uuid4().hex[:10]}"
+                cursor.execute(
+                    """
+                    INSERT INTO speaker_profiles (id, workspace_id, name, embedding_json, sample_count, total_duration_sec)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (profile_id, workspace_id, clean_name, json.dumps(norm_emb), max(1, sample_count), max(0.0, duration_sec)),
+                )
+                if source_meeting_id:
+                    cursor.execute(
+                        """
+                        INSERT INTO speaker_profile_sources (id, profile_id, workspace_id, meeting_id, embedding_json, sample_count, duration_sec)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (f"sps_{uuid.uuid4().hex[:10]}", profile_id, workspace_id, source_meeting_id, json.dumps(norm_emb), max(1, sample_count), max(0.0, duration_sec)),
+                    )
+            conn.commit()
+            return {
+                "id": profile_id,
+                "workspace_id": workspace_id,
+                "name": clean_name,
+            }
+
+    def delete_speaker_profile(self, workspace_id: str, profile_id: str) -> bool:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM speaker_profile_sources WHERE profile_id = ? AND workspace_id = ?", (profile_id, workspace_id))
+            cursor.execute(
+                "DELETE FROM speaker_profiles WHERE id = ? AND workspace_id = ?",
+                (profile_id, workspace_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def save_meeting_speaker_clusters(
+        self,
+        meeting_id: str,
+        workspace_id: str,
+        clusters: Dict[str, Dict[str, Any]],
+    ):
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM meeting_speaker_clusters WHERE meeting_id = ?", (meeting_id,))
+            for label, info in clusters.items():
+                cursor.execute(
+                    """
+                    INSERT INTO meeting_speaker_clusters (
+                        id, meeting_id, workspace_id, speaker_label, embedding_json,
+                        sample_count, total_duration_sec, matched_profile_name, confidence
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"mcl_{uuid.uuid4().hex[:10]}",
+                        meeting_id,
+                        workspace_id,
+                        label,
+                        json.dumps(info.get("embedding", [])),
+                        int(info.get("sample_count", 1)),
+                        float(info.get("total_duration_sec", 0.0)),
+                        info.get("matched_profile_name"),
+                        float(info.get("confidence", 0.0)),
+                    ),
+                )
+            conn.commit()
+
+    def get_meeting_speaker_clusters(self, meeting_id: str, workspace_id: str = "ws_default") -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT id, meeting_id, workspace_id, speaker_label, embedding_json,
+                       sample_count, total_duration_sec, matched_profile_name, confidence
+                FROM meeting_speaker_clusters
+                WHERE meeting_id = ? AND workspace_id = ?
+                ORDER BY speaker_label ASC
+                """,
+                (meeting_id, workspace_id),
+            )
+            rows = []
+            for r in cursor.fetchall():
+                d = dict(r)
+                try:
+                    d["embedding"] = json.loads(d.pop("embedding_json") or "[]")
+                except Exception:
+                    d["embedding"] = []
+                rows.append(d)
+            return rows
+
+    def rename_meeting_speaker(
+        self,
+        meeting_id: str,
+        workspace_id: str,
+        old_speaker: str,
+        new_speaker: str,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Retroactively rename old_speaker -> new_speaker across turns, decisions,
+        action_items, action_history, and meeting_speaker_clusters for this meeting.
+        Returns the matching acoustic cluster (if any) so caller can enroll voiceprint.
+        """
+        from app.services.voiceprint_service import merge_embeddings
+
+        old_clean = old_speaker.strip()
+        new_clean = new_speaker.strip()
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT turns_json FROM meetings WHERE id = ? AND workspace_id = ?",
+                (meeting_id, workspace_id),
+            )
+            m_row = cursor.fetchone()
+            if not m_row:
+                return None
+
+            turns = json.loads(m_row["turns_json"] or "[]")
+            for t in turns:
+                spk = (t.get("speaker") or "").strip()
+                if spk == old_clean or spk.split("(")[0].strip() == old_clean:
+                    t["speaker"] = new_clean
+            cursor.execute(
+                "UPDATE meetings SET turns_json = ? WHERE id = ? AND workspace_id = ?",
+                (json.dumps(turns), meeting_id, workspace_id),
+            )
+
+            cursor.execute(
+                "UPDATE decisions SET speaker = ? WHERE meeting_id = ? AND workspace_id = ? AND (speaker = ? OR speaker LIKE ?)",
+                (new_clean, meeting_id, workspace_id, old_clean, f"{old_clean} (%"),
+            )
+            cursor.execute(
+                "UPDATE action_items SET assignee = ? WHERE meeting_id = ? AND workspace_id = ? AND (assignee = ? OR assignee LIKE ?)",
+                (new_clean, meeting_id, workspace_id, old_clean, f"{old_clean} (%"),
+            )
+            cursor.execute(
+                "UPDATE action_history SET speaker = ? WHERE meeting_id = ? AND workspace_id = ? AND (speaker = ? OR speaker LIKE ?)",
+                (new_clean, meeting_id, workspace_id, old_clean, f"{old_clean} (%"),
+            )
+            cursor.execute(
+                "UPDATE action_history SET assignee = ? WHERE meeting_id = ? AND workspace_id = ? AND (assignee = ? OR assignee LIKE ?)",
+                (new_clean, meeting_id, workspace_id, old_clean, f"{old_clean} (%"),
+            )
+
+            cursor.execute(
+                "SELECT id, embedding_json, sample_count, total_duration_sec FROM meeting_speaker_clusters WHERE meeting_id = ? AND workspace_id = ? AND speaker_label = ?",
+                (meeting_id, workspace_id, old_clean),
+            )
+            cluster_row = cursor.fetchone()
+            cluster_info = None
+            if cluster_row:
+                old_emb = json.loads(cluster_row["embedding_json"] or "[]")
+                old_cnt = int(cluster_row["sample_count"] or 1)
+                old_dur = float(cluster_row["total_duration_sec"] or 0.0)
+                cluster_info = {
+                    "embedding": old_emb,
+                    "sample_count": old_cnt,
+                    "total_duration_sec": old_dur,
+                }
+
+                # Check if a cluster under new_clean already exists in this meeting (merge safely)
+                cursor.execute(
+                    "SELECT id, embedding_json, sample_count, total_duration_sec FROM meeting_speaker_clusters WHERE meeting_id = ? AND workspace_id = ? AND lower(speaker_label) = lower(?) AND id != ?",
+                    (meeting_id, workspace_id, new_clean, cluster_row["id"]),
+                )
+                target_row = cursor.fetchone()
+                if target_row:
+                    t_emb = json.loads(target_row["embedding_json"] or "[]")
+                    t_dur = float(target_row["total_duration_sec"] or 1.0)
+                    merged_emb = merge_embeddings(t_emb, t_dur, old_emb, max(1.0, old_dur))
+                    cursor.execute(
+                        """
+                        UPDATE meeting_speaker_clusters
+                        SET speaker_label = ?, embedding_json = ?, sample_count = ?, total_duration_sec = ?, matched_profile_name = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            new_clean,
+                            json.dumps(merged_emb),
+                            int(target_row["sample_count"] or 0) + old_cnt,
+                            t_dur + old_dur,
+                            new_clean,
+                            target_row["id"],
+                        ),
+                    )
+                    cursor.execute("DELETE FROM meeting_speaker_clusters WHERE id = ?", (cluster_row["id"],))
+                else:
+                    cursor.execute(
+                        "UPDATE meeting_speaker_clusters SET speaker_label = ?, matched_profile_name = ? WHERE id = ?",
+                        (new_clean, new_clean, cluster_row["id"]),
+                    )
+
+            conn.commit()
+            return cluster_info
 
 db = Database()

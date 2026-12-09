@@ -115,7 +115,12 @@ export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
 
         {/* Content: Structured View */}
         <div className="p-6 overflow-y-auto">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {digest.members.length === 0 ? (
+            <div className="py-12 text-center text-xs text-zinc-500 font-mono">
+              No active commitments found in this workspace yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {digest.members.map((member) => {
                 const urgentReminders = member.reminders.filter((r) => r.urgency !== 'normal');
                 const monogram = getMonogram(member.assignee);
@@ -159,7 +164,12 @@ export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
                           >
                             <p className="font-medium text-[12px]">{rem.task}</p>
                             <p className="text-[10px] text-zinc-400 font-mono tabular-nums">
-                              Due: <strong className="text-amber-300 font-normal">{rem.deadline}</strong> ({rem.days_remaining}d remaining)
+                              Due: <strong className="text-amber-300 font-normal">{rem.deadline}</strong>
+                              {typeof (rem as any).hours_remaining === 'number'
+                                ? ` (~${Math.round((rem as any).hours_remaining)}h remaining)`
+                                : rem.days_remaining !== undefined
+                                ? ` (${rem.days_remaining}d remaining)`
+                                : ''}
                             </p>
                           </div>
                         ))}
@@ -212,6 +222,7 @@ export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
                 );
               })}
             </div>
+          )}
         </div>
       </div>
     </div>

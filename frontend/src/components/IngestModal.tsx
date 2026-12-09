@@ -1,6 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, Upload, FileText, Sparkles, AlertTriangle, Mic, MicOff, FileUp, CheckCircle } from 'lucide-react';
+import { X, Upload, FileText, Sparkles, AlertTriangle, Mic, MicOff, FileUp, CheckCircle, Download, Activity } from 'lucide-react';
 import { api } from '../api';
+import { AudioAnalyzeResponse } from '../types';
+import { convertAudioBlobToWav, downloadAudioBlob } from '../utils/audioWav';
+
+function isAudioFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return ['.wav', '.mp3', '.m4a', '.webm', '.ogg'].some((ext) => lower.endsWith(ext));
+}
 
 interface Props {
   onClose: () => void;
@@ -25,13 +32,26 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Audio Recording State
+  // Audio Recording & Voice Analysis State
   const [isRecording, setIsRecording] = useState(false);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const [recordedPreviewUrl, setRecordedPreviewUrl] = useState<string | null>(null);
   const [recordDuration, setRecordDuration] = useState(0);
+  const [isAnalyzingVoice, setIsAnalyzingVoice] = useState(false);
+  const [voiceAnalysis, setVoiceAnalysis] = useState<AudioAnalyzeResponse | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!recordedBlob) {
+      setRecordedPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(recordedBlob);
+    setRecordedPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [recordedBlob]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -98,7 +118,37 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
       setSelectedFile(file);
+      setVoiceAnalysis(null);
       if (!title) setTitle(file.name.replace(/\.[^/.]+$/, ''));
+    }
+  };
+
+  const handleAnalyzeAudio = async (source: Blob, labelName: string) => {
+    setError(null);
+    setVoiceAnalysis(null);
+    setIsAnalyzingVoice(true);
+    try {
+      const wavBlob = await convertAudioBlobToWav(source);
+      const baseName = labelName.replace(/\.[^/.]+$/, '') || 'audio_clip';
+      const wavFile = new File([wavBlob], `${baseName}.wav`, { type: 'audio/wav' });
+      const formData = new FormData();
+      formData.append('file', wavFile);
+      const result = await api.analyzeAudioFile(formData);
+      setVoiceAnalysis(result);
+    } catch (err: any) {
+      setError(err?.message || 'Could not analyze audio file.');
+    } finally {
+      setIsAnalyzingVoice(false);
+    }
+  };
+
+  const handleDownloadRecordedWav = async () => {
+    if (!recordedBlob) return;
+    try {
+      const wavBlob = await convertAudioBlobToWav(recordedBlob);
+      downloadAudioBlob(wavBlob, title || 'syncstate_recording');
+    } catch {
+      downloadAudioBlob(recordedBlob, title || 'syncstate_recording');
     }
   };
 
@@ -127,9 +177,20 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
           return;
         }
 
-        // For binary audio files (.wav, .mp3)
+        // Normalize audio files (.mp3, .webm, .m4a, .ogg, .wav) to 16kHz mono WAV in browser for acoustic speaker ID
+        let uploadFile: File = selectedFile;
+        try {
+          const wavBlob = await convertAudioBlobToWav(selectedFile);
+          if (wavBlob.type === 'audio/wav') {
+            const baseName = selectedFile.name.replace(/\.[^/.]+$/, '');
+            uploadFile = new File([wavBlob], `${baseName}.wav`, { type: 'audio/wav' });
+          }
+        } catch {
+          // Fall back to original uploaded audio file if browser cannot decode codec
+        }
+
         const formData = new FormData();
-        formData.append('file', selectedFile);
+        formData.append('file', uploadFile);
         formData.append('meeting_title', meetingTitle);
         formData.append('date', date);
 
@@ -138,7 +199,13 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
         onClose();
       } else if (activeTab === 'mic' && recordedBlob) {
         const formData = new FormData();
-        const file = new File([recordedBlob], 'mic_recording.webm', { type: 'audio/webm' });
+        let file: File;
+        try {
+          const wavBlob = await convertAudioBlobToWav(recordedBlob);
+          file = new File([wavBlob], 'mic_recording.wav', { type: 'audio/wav' });
+        } catch {
+          file = new File([recordedBlob], 'mic_recording.webm', { type: 'audio/webm' });
+        }
         formData.append('file', file);
         formData.append('meeting_title', meetingTitle || 'Live Standup Sync');
         formData.append('date', date);
@@ -275,51 +342,71 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
 
           {/* TAB 1: FILE DROPZONE */}
           {activeTab === 'file' && (
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={handleDrop}
-              className="border border-dashed border-white/[0.12] hover:border-white/[0.25] rounded-[8px] p-8 flex flex-col items-center justify-center bg-white/[0.01] hover:bg-[#1a1b1e] transition-all cursor-pointer text-center group"
-              onClick={() => document.getElementById('file-upload-input')?.click()}
-            >
-              <input
-                id="file-upload-input"
-                type="file"
-                accept=".vtt,.srt,.txt,.json,.wav,.mp3,.webm,.m4a"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files && e.target.files[0]) {
-                    setSelectedFile(e.target.files[0]);
-                    if (!title) setTitle(e.target.files[0].name.replace(/\.[^/.]+$/, ''));
-                  }
-                }}
-              />
-              <FileUp className="w-7 h-7 text-zinc-400 mb-2 group-hover:text-zinc-200 transition-colors" />
-              {selectedFile ? (
-                <div className="space-y-1">
-                  <div className="flex items-center space-x-1.5 text-xs font-medium text-emerald-400">
-                    <CheckCircle className="w-4 h-4" />
-                    <span>{selectedFile.name}</span>
+            <div className="space-y-3">
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={handleDrop}
+                className="border border-dashed border-white/[0.12] hover:border-white/[0.25] rounded-[8px] p-8 flex flex-col items-center justify-center bg-white/[0.01] hover:bg-[#1a1b1e] transition-all cursor-pointer text-center group"
+                onClick={() => document.getElementById('file-upload-input')?.click()}
+              >
+                <input
+                  id="file-upload-input"
+                  type="file"
+                  accept=".vtt,.srt,.txt,.json,.wav,.mp3,.webm,.m4a,.ogg"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                      setSelectedFile(e.target.files[0]);
+                      setVoiceAnalysis(null);
+                      if (!title) setTitle(e.target.files[0].name.replace(/\.[^/.]+$/, ''));
+                    }
+                  }}
+                />
+                <FileUp className="w-7 h-7 text-zinc-400 mb-2 group-hover:text-zinc-200 transition-colors" />
+                {selectedFile ? (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-center space-x-1.5 text-xs font-medium text-emerald-400">
+                      <CheckCircle className="w-4 h-4" />
+                      <span>{selectedFile.name}</span>
+                    </div>
+                    <p className="text-[11px] font-mono tabular-nums text-zinc-500">
+                      {(selectedFile.size / 1024).toFixed(1)} KB · Click to change file
+                    </p>
                   </div>
-                  <p className="text-[11px] font-mono tabular-nums text-zinc-500">
-                    {(selectedFile.size / 1024).toFixed(1)} KB · Click to change file
-                  </p>
+                ) : (
+                  <>
+                    <p className="text-xs font-medium text-zinc-200">
+                      Drag &amp; drop your meeting or voice file here, or browse
+                    </p>
+                    <p className="text-[11px] text-zinc-500 mt-1">
+                      Supports <code className="text-zinc-400 font-mono">.wav</code>, <code className="text-zinc-400 font-mono">.mp3</code>, <code className="text-zinc-400 font-mono">.m4a</code>, <code className="text-zinc-400 font-mono">.webm</code>, <code className="text-zinc-400 font-mono">.ogg</code> or <code className="text-zinc-400 font-mono">.vtt</code>/<code className="text-zinc-400 font-mono">.srt</code>/<code className="text-zinc-400 font-mono">.txt</code>
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {selectedFile && isAudioFilename(selectedFile.name) && (
+                <div className="flex items-center justify-between px-3 py-2 rounded-[6px] bg-white/[0.02] border border-white/[0.08]">
+                  <span className="text-[11px] text-zinc-400">
+                    Quick acoustic check without creating a meeting
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isAnalyzingVoice}
+                    onClick={() => handleAnalyzeAudio(selectedFile, selectedFile.name)}
+                    className="px-2.5 py-1 rounded-[5px] bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[11px] font-medium text-zinc-200 flex items-center space-x-1.5 transition disabled:opacity-50"
+                  >
+                    <Activity className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>{isAnalyzingVoice ? 'Analyzing voices...' : 'Analyze voice file'}</span>
+                  </button>
                 </div>
-              ) : (
-                <>
-                  <p className="text-xs font-medium text-zinc-200">
-                    Drag &amp; drop your meeting file here, or browse
-                  </p>
-                  <p className="text-[11px] text-zinc-500 mt-1">
-                    Supports Zoom/Meet <code className="text-zinc-400 font-mono">.vtt</code>, <code className="text-zinc-400 font-mono">.srt</code>, <code className="text-zinc-400 font-mono">.txt</code>, or audio recordings (<code className="text-zinc-400 font-mono">.wav</code>, <code className="text-zinc-400 font-mono">.mp3</code>)
-                  </p>
-                </>
               )}
             </div>
           )}
 
           {/* TAB 2: LIVE MIC RECORDER */}
           {activeTab === 'mic' && (
-            <div className="p-8 rounded-[8px] bg-white/[0.01] border border-white/[0.08] flex flex-col items-center justify-center space-y-3 text-center">
+            <div className="p-6 rounded-[8px] bg-white/[0.01] border border-white/[0.08] flex flex-col items-center justify-center space-y-3 text-center">
               <div className="relative">
                 {isRecording && (
                   <span className="absolute -inset-1 rounded-full bg-rose-500/20 animate-ping" />
@@ -345,16 +432,23 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
                   {isRecording
                     ? 'Recording live audio from microphone...'
                     : recordedBlob
-                    ? 'Audio recording ready for transcription & audit'
+                    ? 'Audio recording ready to preview, download, analyze, or ingest'
                     : 'Click start to record an ad-hoc sync with your team'}
                 </p>
               </div>
 
-              <div className="flex items-center space-x-2 pt-1">
+              {recordedPreviewUrl && !isRecording && (
+                <audio controls src={recordedPreviewUrl} className="w-full max-w-md h-8" />
+              )}
+
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 {!isRecording ? (
                   <button
                     type="button"
-                    onClick={startRecording}
+                    onClick={() => {
+                      setVoiceAnalysis(null);
+                      startRecording();
+                    }}
                     className="px-3.5 py-1.5 bg-zinc-100 hover:bg-white text-zinc-950 rounded-[6px] text-xs font-medium flex items-center space-x-1.5 shadow-sm transition active:scale-[0.98]"
                   >
                     <Mic className="w-3.5 h-3.5" />
@@ -370,7 +464,81 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
                     <span>Stop recording</span>
                   </button>
                 )}
+
+                {recordedBlob && !isRecording && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadRecordedWav}
+                      className="px-3 py-1.5 bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-zinc-200 rounded-[6px] text-xs font-medium flex items-center space-x-1.5 transition"
+                    >
+                      <Download className="w-3.5 h-3.5 text-zinc-400" />
+                      <span>Download .wav</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAnalyzingVoice}
+                      onClick={() => handleAnalyzeAudio(recordedBlob, title || 'mic_recording.wav')}
+                      className="px-3 py-1.5 bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-zinc-200 rounded-[6px] text-xs font-medium flex items-center space-x-1.5 transition disabled:opacity-50"
+                    >
+                      <Activity className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{isAnalyzingVoice ? 'Analyzing...' : 'Analyze voice'}</span>
+                    </button>
+                  </>
+                )}
               </div>
+            </div>
+          )}
+
+          {/* Voice Analysis Result Strip */}
+          {voiceAnalysis && (activeTab === 'file' || activeTab === 'mic') && (
+            <div className="p-3 rounded-[6px] bg-[#0F0F12] border border-white/[0.1] space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-zinc-200">
+                  Acoustic voice analysis ({voiceAnalysis.speakers.length} speaker{voiceAnalysis.speakers.length === 1 ? '' : 's'} detected)
+                </span>
+                <span className="font-mono text-zinc-500 tabular-nums">
+                  {voiceAnalysis.enrolled_profiles_count} enrolled profile{voiceAnalysis.enrolled_profiles_count === 1 ? '' : 's'} checked
+                </span>
+              </div>
+              {voiceAnalysis.speakers.length === 0 ? (
+                <p className="text-[11px] text-zinc-400">No active speech segments detected in this audio clip.</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {voiceAnalysis.speakers.map((s) => (
+                    <span
+                      key={s.speaker_label}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] text-[11px] font-mono border ${
+                        s.matched_profile_name
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                          : 'bg-white/[0.04] border-white/[0.08] text-zinc-300'
+                      }`}
+                    >
+                      <span>{s.speaker_label}</span>
+                      <span className="text-zinc-500 tabular-nums">{s.total_duration_sec}s</span>
+                      {s.matched_profile_name && (
+                        <span className="text-[10px] text-emerald-400 tabular-nums">
+                          {Math.round(s.confidence * 100)}%
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {voiceAnalysis.segments.length > 0 && (
+                <div className="max-h-24 overflow-y-auto pt-1.5 border-t border-white/[0.06] space-y-1 font-mono text-[10px] text-zinc-400 tabular-nums">
+                  {voiceAnalysis.segments.map((seg, i) => (
+                    <div key={i} className="flex items-center justify-between">
+                      <span>
+                        {seg.start_sec.toFixed(1)}s – {seg.end_sec.toFixed(1)}s
+                      </span>
+                      <span className={seg.matched_profile ? 'text-emerald-300' : 'text-zinc-300'}>
+                        {seg.speaker} ({Math.round(seg.confidence * 100)}%)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

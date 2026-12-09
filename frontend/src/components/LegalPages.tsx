@@ -35,13 +35,14 @@ export const PrivacyPage: React.FC<LegalPageProps> = ({ onNavigate }) => {
           <ul className="list-disc pl-5 space-y-1.5">
             <li><strong className="text-zinc-200 font-medium">Account Details:</strong> Your name, email address, workspace membership, and a PBKDF2-HMAC-SHA256 password hash (120,000 iterations with a unique 16-byte random salt). Plain-text passwords are never stored.</li>
             <li><strong className="text-zinc-200 font-medium">Meeting Content:</strong> Transcripts you paste or upload (`.vtt`, `.srt`, `.txt`, `.json`), uploaded audio recordings, extracted decisions, action items, and conflict logs.</li>
+            <li><strong className="text-zinc-200 font-medium">Optional Speaker Voiceprints (Opt-In Biometrics):</strong> If an administrator explicitly checks biometric consent when renaming a speaker, SyncState stores a mathematical 30-dimensional acoustic voiceprint vector scoped strictly to that workspace (`workspace_id`) so returning speakers can be recognized in future sessions. Raw voice recordings are not retained just to maintain a voiceprint, and any saved voiceprint can be deleted in one click from the transcript Voiceprints menu.</li>
             <li><strong className="text-zinc-200 font-medium">Optional Integration Credentials:</strong> If you enable Live API mode, your Google Gemini API key and GitHub Personal Access Token are stored server-side for your workspace and masked in UI responses.</li>
           </ul>
         </Section>
 
-        <Section title="2. Live Microphone & Browser Audio">
+        <Section title="2. Live Microphone &amp; Browser Audio">
           <p>
-            The Live Voice Listener runs directly inside your browser using the Web Speech API and Web Audio API. Raw microphone audio is processed locally for speech-to-text and volume metering; we do not record or store continuous raw microphone streams on our servers unless you explicitly upload an audio file.
+            The Live Voice Listener captures audio in your browser and optionally converts audio to 16 kHz mono WAV for speaker clustering and transcription when submitted. Speaker diarization within a single recording assigns anonymous sequential labels (`Speaker 1`, `Speaker 2`, etc.) unless you explicitly opt in to save a named voiceprint for your workspace.
           </p>
         </Section>
 
@@ -64,9 +65,9 @@ export const PrivacyPage: React.FC<LegalPageProps> = ({ onNavigate }) => {
           </p>
         </Section>
 
-        <Section title="5. Data Retention & Self-Serve Deletion">
+        <Section title="5. Data Retention &amp; Self-Serve Deletion">
           <p>
-            Your workspace data remains stored in your isolated workspace partition (`workspace_id`) until you delete it. You can delete individual meetings, wipe your workspace&apos;s meeting records using the in-app <strong className="text-zinc-200 font-medium">Clean Slate</strong> control, delete your entire account and owned workspaces via <code className="font-mono text-xs text-zinc-300">DELETE /api/auth/me</code>, or submit a deletion request via our{' '}
+            Your workspace data remains stored in your isolated workspace partition (`workspace_id`) until you delete it. Deleting an individual meeting immediately purges its transcript, decisions, action items, conflict logs, acoustic clusters, and any speaker voiceprint derived exclusively from that meeting (or recomputes multi-meeting voiceprints without the deleted meeting&apos;s audio). Clicking <strong className="text-zinc-200 font-medium">Clean Slate</strong> wipes all workspace meetings and all saved speaker voiceprints for your workspace; calling <code className="font-mono text-xs text-zinc-300">DELETE /api/auth/me</code> permanently deletes your account and all owned workspace records and voiceprints, or you can submit a deletion request via our{' '}
             <button
               type="button"
               onClick={() => onNavigate('/contact')}

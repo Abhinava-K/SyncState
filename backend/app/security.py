@@ -21,7 +21,7 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + padding)
 
 
-def create_access_token(user_id: str, expires_in_seconds: int = 86400 * 7) -> str:
+def create_access_token(user_id: str, expires_in_seconds: int = 86400 * 30) -> str:
     """Create an HMAC-SHA256 signed bearer token with an expiration timestamp."""
     payload = {
         "sub": user_id,

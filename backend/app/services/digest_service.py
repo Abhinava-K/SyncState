@@ -18,9 +18,9 @@ class DigestService:
             return "upcoming_48h"
         return "normal"
 
-    def generate_weekly_digest(self) -> WeeklyDigestResponse:
-        all_actions = db.get_all_active_tasks()
-        all_decisions = db.get_all_active_decisions()
+    def generate_weekly_digest(self, workspace_id: str = "ws_default") -> WeeklyDigestResponse:
+        all_actions = db.get_all_active_tasks(workspace_id=workspace_id)
+        all_decisions = db.get_all_active_decisions(workspace_id=workspace_id)
         
         # Group tasks by assignee
         assignee_map: Dict[str, List[Dict[str, Any]]] = {}

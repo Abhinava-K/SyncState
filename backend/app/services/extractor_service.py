@@ -1,3 +1,5 @@
+import asyncio
+import io
 import json
 import uuid
 import re
@@ -187,25 +189,108 @@ class ExtractorService:
 
         return self.parse_raw_text(text)
 
-    async def transcribe_audio_with_gemini(self, audio_bytes: bytes, mime_type: str = "audio/wav") -> List[DiarizedTurn]:
+    async def transcribe_speaker_chunks(self, speaker_chunks: List[Dict[str, Any]]) -> List[DiarizedTurn]:
+        """
+        Transcribe per-speaker acoustic WAV chunks in parallel using SpeechRecognition.
+        Because each chunk is 1-18 seconds, avoids single-request STT truncation on long recordings
+        and preserves exact timestamps and speaker attributions across the full meeting.
+        """
+        if not speaker_chunks:
+            return []
+
+        import speech_recognition as sr
+
+        sem = asyncio.Semaphore(4)
+
+        def _recognize_one(chunk_wav: bytes) -> str:
+            r = sr.Recognizer()
+            buf = io.BytesIO(chunk_wav)
+            try:
+                with sr.AudioFile(buf) as source:
+                    audio_data = r.record(source)
+                return r.recognize_google(audio_data).strip()
+            except Exception:
+                return ""
+
+        async def _worker(idx: int, chunk: Dict[str, Any]) -> Tuple[int, Dict[str, Any], str]:
+            async with sem:
+                text = await asyncio.to_thread(_recognize_one, chunk["wav_bytes"])
+                return idx, chunk, text
+
+        results = await asyncio.gather(*(_worker(i, ch) for i, ch in enumerate(speaker_chunks)))
+        turns: List[DiarizedTurn] = []
+        for _idx, chunk, text in sorted(results, key=lambda x: x[0]):
+            if not text:
+                continue
+            start_sec = float(chunk.get("start_sec") or 0.0)
+            mins = int(start_sec // 60)
+            secs = int(start_sec % 60)
+            ts = f"{mins:02d}:{secs:02d}"
+            speaker = chunk.get("speaker") or "Speaker 1"
+
+            # Coalesce consecutive turns from the same speaker if gap is tiny
+            if (
+                turns
+                and turns[-1].speaker == speaker
+                and (len(turns[-1].text) + len(text)) < 360
+            ):
+                turns[-1].text = f"{turns[-1].text} {text}".strip()
+            else:
+                turns.append(DiarizedTurn(
+                    turn_index=len(turns),
+                    speaker=speaker,
+                    timestamp=ts,
+                    text=text[0].upper() + text[1:] if len(text) > 1 else text.upper(),
+                ))
+
+        return turns
+
+    async def transcribe_audio_with_gemini(
+        self,
+        audio_bytes: bytes,
+        mime_type: str = "audio/wav",
+        speaker_hints: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[DiarizedTurn]:
         """
         Transcribes raw audio recording directly using Gemini Multimodal Audio API.
-        Performs automatic speaker diarization and timestamping.
+        Performs automatic speaker diarization and timestamping, optionally guided
+        by acoustic voiceprint segment hints.
         """
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY is required for real-time audio transcription.")
 
         b64_audio = base64.b64encode(audio_bytes).decode('utf-8')
-        prompt = """
-You are an expert audio transcription and diarization system.
-Listen to this meeting recording carefully. 
-Transcribe the speech and attribute each turn to the speaker with timestamps.
-Format your output strictly as:
+        enrolled_hints = [h for h in (speaker_hints or []) if h.get("matched_profile")]
+        hint_block = ""
+        if enrolled_hints:
+            def _fmt_ts(sec: float) -> str:
+                m = int(sec // 60)
+                s = int(sec % 60)
+                return f"{m:02d}:{s:02d}"
+            lines = [
+                f"- {_fmt_ts(h['start_sec'])} to {_fmt_ts(h['end_sec'])}: {h['matched_profile']}"
+                for h in enrolled_hints[:60]
+            ]
+            hint_block = (
+                "\nVerified workspace voiceprint matches for specific time windows:\n"
+                + "\n".join(lines)
+                + "\nUse those exact enrolled speaker names for those matching voices across the recording.\n"
+            )
+
+        prompt = f"""
+You are an expert audio transcription and speaker diarization system.
+Listen closely to the voices in this recording and transcribe every spoken turn with accurate MM:SS timestamps.
+
+Rules:
+1. ALWAYS start a NEW line whenever a different voice begins speaking—even for short replies like "Fine.", "Well...", "Sure.", or "I don't think so.". Never combine two different speakers into one line.
+2. Listen to each speaker's vocal tone and keep their label 100% consistent across the entire recording (e.g., Speaker 1, Speaker 2, Speaker 3, Speaker 4). Use Speaker 1, Speaker 2, etc. for voices unless matched to a verified workspace voiceprint below.
+{hint_block}
+Format your output strictly as one turn per line:
 Speaker Name (MM:SS): Utterance
 
 Example:
-Alex (Tech Lead) (01:10): We chose PostgreSQL for our database architecture.
-Rahul (Backend) (02:30): I will finish the Auth API by Thursday.
+Speaker 1 (00:47): And then we can take a look at the products we're offering. So Maya, over to you.
+Speaker 2 (00:53): Thanks, Marcus. Well, I've prepared some handouts.
 """
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={self.api_key}"
         payload = {
@@ -216,7 +301,7 @@ Rahul (Backend) (02:30): I will finish the Auth API by Thursday.
                 ]
             }]
         }
-        async with httpx.AsyncClient(timeout=45.0) as client:
+        async with httpx.AsyncClient(timeout=90.0) as client:
             res = await client.post(url, json=payload)
             if res.status_code == 200:
                 data = res.json()
@@ -254,33 +339,33 @@ Rahul (Backend) (02:30): I will finish the Auth API by Thursday.
         modification_pattern = r'\b(?:modified\s+the\s+scope|redefined\s+schema|updated\s+the\s+scope|scope\s+expanded|changed\s+requirements|modified\s+to\s+support)\b'
 
         decision_patterns = [
-            (r'\b(?:we chose|we decided|let\'s agree|agreed on|we are adopting|we will use|will use|decision is|standardize on|consensus is|agreed to)\b\s*(.+)', "Architecture"),
+            (r'\b(?:we chose|we decided|let\'s agree|agreed on|we are adopting|we will use|will use|decision is|standardize on|consensus is|agreed to|we will(?:\s+have\s+to)?\s+start|we need to(?:\s+understand|\s+review|\s+hire|\s+address)?|hiring an external)\b\s*(.+)', "Operations & Strategy"),
             (r'\b(?:migrate to|drop|switch to|stick with|sticking with|introduce\s+\w+\s+as)\b\s*(.+)', "Database Architecture"),
             (r'\b(?:(?:hard\s+)?release freeze|freeze deadline|target release freeze|deadline is set for|launch date is|descope\s+.+?\bto protect\b)\b\s*(.+)', "Release Timeline"),
-            (r'\b(?:policy|pricing is|no longer allow|team policy)\b\s*(.+)', "Company Policy")
+            (r'\b(?:policy|pricing is|no longer allow|team policy|cost[- ]saving measures|budget this year)\b\s*(.+)', "Company Policy")
         ]
 
         question_pattern = r'(?:\?\s*$|^\s*(?:wait,\s*)?(?:what about|can we|could we|should we|how about|is it possible|did anyone|who has|are we|is there)\b)'
 
         manager_directive_patterns = [
-            # "Rahul, please build..." or "Sarah, you will run..." or "QA, please test..." or "David, I need you to..."
-            r'^(?:alright\s+|okay\s+|hey\s+)?([A-Za-z0-9_-]+)[,:]\s+(?:please|can you|could you|i need you to|i want you to|you will(?:\s+also)?|you\'ll(?:\s+also)?|you are handling|take lead on|take ownership of|run|handle)\s+(.+)',
+            # "Rahul, please build..." or "David could you look for..."
+            r'^(?:alright\s+|okay\s+|hey\s+)?([A-Za-z0-9_-]+)[,:\s]+(?:please|can you|could you|i need you to|i want you to|you will(?:\s+also)?|you\'ll(?:\s+also)?|you are handling|take lead on|take ownership of)\s+(.+)',
             # "Assigning to David: ..." or "Action item for Sarah: ..."
             r'\b(?:assigning\s+to|action\s+item\s+for|task\s+for)\s+([A-Za-z0-9_-]+)[:,\s]+(.+)',
             # "Assigning the payment gateway to Rahul by Friday"
             r'\b(?:assigning|assign)\s+(?:the\s+)?(.+?)\s+to\s+([A-Za-z0-9_-]+)\b(?:\s+(?:by|on|before|until)\s+.+)?',
             # "Rahul will handle / build / deliver..." or "QA will run..."
-            r'^([A-Za-z0-9_-]+)\s+will\s+(?:also\s+)?(?:handle|build|deliver|lead|take ownership of|run|deploy|write)\s+(.+)'
+            r'^([A-Za-z0-9_-]+)\s+will\s+(?:also\s+)?(?:handle|build|deliver|lead|take ownership of|run|deploy|write|review|prepare)\s+(.+)'
         ]
 
         action_patterns = [
             r'\b(?:i will(?:\s+also)?|i\'ll(?:\s+also)?|i can(?:\s+also)?|will handle|taking ownership of|i am taking ownership of|i am building|i\'ll finish|assigned to)\b\s*(.+)',
-            r'\b(?:please finish|can you finish|take lead on|action item:)\b\s*(.+)'
+            r'\b(?:please finish|can you finish|take lead on|action item:|suggest we review)\b\s*(.+)'
         ]
 
-        action_lead_regex = r'^(?:.*?\b(?:i will(?:\s+also)?|i\'ll(?:\s+also)?|i can(?:\s+also)?|will handle|taking ownership of|i am taking ownership of|i am building|i\'ll finish|assigned to|let\'s have|please|can you|could you|i need you to|i want you to|you will(?:\s+also)?|you\'ll(?:\s+also)?)\b\s*)'
+        action_lead_regex = r'^(?:.*?\b(?:i will(?:\s+also)?|i\'ll(?:\s+also)?|i can(?:\s+also)?|will handle|taking ownership of|i am taking ownership of|i am building|i\'ll finish|assigned to|let\'s have|please|can you|could you|i need you to|i want you to|you will(?:\s+also)?|you\'ll(?:\s+also)?|suggest we)\b\s*)'
         deadline_pattern = r'\b(?:by|before|until|due(?:\s+on)?|scheduled\s+for|on)\s+((?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|eod|end\s+of\s+day|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|next\s+week))\b'
-        work_action_regex = r'\b(?:build\w*|deliver\w*|implement\w*|develop\w*|create\w*|migrat\w*|integrat\w*|test\w*|deploy\w*|benchmark\w*|refactor\w*|design\w*|configure\w*|setup|write\w*|add\w*|own\w*|taking\s+ownership|take\s+ownership|run\w*|push\s+back)\b'
+        work_action_regex = r'\b(?:build\w*|deliver\w*|implement\w*|develop\w*|create\w*|migrat\w*|integrat\w*|test\w*|deploy\w*|benchmark\w*|refactor\w*|design\w*|configure\w*|setup|write\w*|add\w*|own\w*|taking\s+ownership|take\s+ownership|run\w*|push\s+back|review\w*|look\s+for|hire\w*|hiring|prepar\w*|compar\w*|audit\w*)\b'
 
         for turn in turns:
             text = turn.text
@@ -407,21 +492,23 @@ Rahul (Backend) (02:30): I will finish the Auth API by Thursday.
             target_assignee = speaker_name
             task_raw = text
 
-            # 3a. Check if Manager is assigning to a named person ("Rahul, please build...", "Assigning David to...")
+            # 3a. Check if Manager is assigning to a named person ("Rahul, please build...", "David could you look for...")
+            non_assignee_tokens = {"we", "i", "you", "they", "he", "she", "it", "this", "that", "these", "those", "yes", "no", "well", "so", "but", "and", "if", "then", "what", "why", "how", "there", "here"}
             for pat in manager_directive_patterns:
                 m_dir = re.search(pat, text, re.IGNORECASE)
                 if m_dir:
                     groups = m_dir.groups()
                     g1, g2 = groups[0].strip(), groups[1].strip()
                     if re.match(r'^[A-Za-z0-9_-]+$', g2) and not re.match(r'^[A-Za-z0-9_-]+$', g1):
-                        target_assignee = g2
-                        task_raw = g1
-                    elif re.match(r'^[A-Za-z0-9_-]+$', g1):
-                        target_assignee = g1
-                        task_raw = g2
+                        candidate = g2
+                        candidate_task = g1
                     else:
-                        target_assignee = g1
-                        task_raw = g2
+                        candidate = g1
+                        candidate_task = g2
+                    if candidate.lower() in non_assignee_tokens:
+                        continue
+                    target_assignee = candidate
+                    task_raw = candidate_task
                     matched_action = True
                     break
 

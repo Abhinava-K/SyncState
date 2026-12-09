@@ -1,4 +1,14 @@
-import { MeetingIngestResponse, WeeklyDigestResponse, MeetingSummaryItem, AuthResponse, WorkspaceInfo, ActionLineageResponse } from './types';
+import {
+  MeetingIngestResponse,
+  WeeklyDigestResponse,
+  MeetingSummaryItem,
+  AuthResponse,
+  WorkspaceInfo,
+  ActionLineageResponse,
+  MeetingSpeakersResponse,
+  EnrolledSpeakerProfile,
+  AudioAnalyzeResponse,
+} from './types';
 
 const API_BASE = (import.meta.env.VITE_API_URL as string)?.replace(/\/$/, '') || '/api';
 
@@ -62,6 +72,27 @@ export async function fetchJson<T>(url: string, options?: RequestInit): Promise<
   return res.json();
 }
 
+async function postFormData<T>(url: string, formData: FormData): Promise<T> {
+  const wsId = getActiveWorkspaceId();
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    'X-Workspace-Id': wsId,
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  const res = await fetch(`${API_BASE}${url}`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(errorData.detail || `Request failed with status ${res.status}`);
+  }
+  return res.json();
+}
+
 export const api = {
   // Auth & Multi-Tenancy
   login: (payload: { email: string; password: string }) =>
@@ -121,27 +152,36 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  uploadMeeting: async (formData: FormData): Promise<MeetingIngestResponse> => {
-    const wsId = getActiveWorkspaceId();
-    const token = getAuthToken();
-    const headers: Record<string, string> = {
-      'X-Workspace-Id': wsId,
-    };
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-    const res = await fetch(`${API_BASE}/meetings/upload`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(errorData.detail || `Upload failed with status ${res.status}`);
-    }
-    return res.json();
-  },
+  uploadMeeting: (formData: FormData) =>
+    postFormData<MeetingIngestResponse>('/meetings/upload', formData),
+  analyzeAudioFile: (formData: FormData) =>
+    postFormData<AudioAnalyzeResponse>('/meetings/speakers/analyze', formData),
   getDecisionLedger: () => fetchJson<any[]>('/meetings/memory/ledger'),
+
+  // Speaker Diarization & Voiceprint Profiles
+  getMeetingSpeakers: (meetingId: string) =>
+    fetchJson<MeetingSpeakersResponse>(`/meetings/${meetingId}/speakers`),
+  renameMeetingSpeaker: (
+    meetingId: string,
+    payload: {
+      old_speaker: string;
+      new_speaker: string;
+      save_voiceprint: boolean;
+      consent_accepted: boolean;
+    }
+  ) =>
+    fetchJson<{ status: string; enrolled_voiceprint: boolean; meeting: MeetingIngestResponse }>(
+      `/meetings/${meetingId}/speakers/rename`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  listSpeakerProfiles: () => fetchJson<EnrolledSpeakerProfile[]>('/meetings/speakers/profiles'),
+  deleteSpeakerProfile: (profileId: string) =>
+    fetchJson<{ status: string; message: string }>(`/meetings/speakers/profiles/${profileId}`, {
+      method: 'DELETE',
+    }),
 
   // Settings
   getSettings: () => fetchJson<any>('/settings'),

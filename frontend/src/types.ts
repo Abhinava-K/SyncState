@@ -174,3 +174,49 @@ export interface AuthResponse {
   workspaces: WorkspaceInfo[];
 }
 
+export interface MeetingSpeakerInfo {
+  speaker_label: string;
+  turn_count: number;
+  has_voiceprint_cluster: boolean;
+  enrolled: boolean;
+  matched_profile_name?: string | null;
+  confidence: number;
+  duration_sec: number;
+}
+
+export interface EnrolledSpeakerProfile {
+  id: string;
+  name: string;
+  sample_count: number;
+  total_duration_sec: number;
+  updated_at?: string;
+}
+
+export interface MeetingSpeakersResponse {
+  meeting_id: string;
+  speakers: MeetingSpeakerInfo[];
+  enrolled_profiles: EnrolledSpeakerProfile[];
+}
+
+export interface AudioAnalyzeSegment {
+  start_sec: number;
+  end_sec: number;
+  speaker: string;
+  confidence: number;
+  matched_profile?: string | null;
+}
+
+export interface AudioAnalyzeSpeakerSummary {
+  speaker_label: string;
+  sample_count: number;
+  total_duration_sec: number;
+  matched_profile_name?: string | null;
+  confidence: number;
+}
+
+export interface AudioAnalyzeResponse {
+  segments: AudioAnalyzeSegment[];
+  speakers: AudioAnalyzeSpeakerSummary[];
+  enrolled_profiles_count: number;
+}
+

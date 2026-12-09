@@ -839,9 +839,19 @@ export const App: React.FC = () => {
           {/* Column 1: Interactive Diarized Transcript */}
           <section className="w-[44%] flex-shrink-0 flex flex-col h-full bg-[#121314] border-r border-white/[0.07]">
             <TranscriptViewer
+              meetingId={currentMeeting?.meeting_id}
               turns={currentMeeting?.turns || []}
               activeTurnIndex={activeTurnIndex}
               onSelectTurn={(idx) => setActiveTurnIndex(idx)}
+              onSpeakerRenamed={(updatedMeeting, enrolledVoiceprint) => {
+                setCurrentMeeting(updatedMeeting);
+                setNotification({
+                  type: 'success',
+                  message: enrolledVoiceprint
+                    ? 'Speaker renamed across meeting and voiceprint saved for future meetings.'
+                    : 'Speaker renamed across transcript, decisions, and action items.',
+                });
+              }}
               isLoading={isLoading}
             />
           </section>

@@ -10,11 +10,13 @@ import {
   FileText,
   Sparkles,
   Trash2,
-  Volume2
+  Volume2,
+  Download
 } from 'lucide-react';
 import { api } from '../api';
 import { DiarizedTurn } from '../types';
 import { getMonogram } from '../utils/formatters';
+import { encodeWavBlob, downloadAudioBlob } from '../utils/audioWav';
 
 interface Props {
   onClose: () => void;
@@ -29,40 +31,6 @@ Sarah, you will run performance load testing on the checkout payment flow on Tue
 Maya, please design the dark mode Tailwind CSS theme for the marketing landing page by Friday.
 Rahul, you will also add rate limiting to the login endpoint by Wednesday.
 Alright, that's everything for today's sync. Let's get to work.`;
-
-// In-browser 16-bit PCM WAV Encoder
-function encodeWAV(samples: Float32Array, sampleRate: number): Blob {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
-
-  function writeString(view: DataView, offset: number, string: string) {
-    for (let i = 0; i < string.length; i++) {
-      view.setUint8(offset + i, string.charCodeAt(i));
-    }
-  }
-
-  writeString(view, 0, 'RIFF');
-  view.setUint32(4, 36 + samples.length * 2, true);
-  writeString(view, 8, 'WAVE');
-  writeString(view, 12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // 1 Channel (Mono)
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true); // Block align
-  view.setUint16(34, 16, true); // 16 bits per sample
-  writeString(view, 36, 'data');
-  view.setUint32(40, samples.length * 2, true);
-
-  let offset = 44;
-  for (let i = 0; i < samples.length; i++, offset += 2) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-
-  return new Blob([view], { type: 'audio/wav' });
-}
 
 export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
   const [meetingTitle, setMeetingTitle] = useState('Sprint Standup & Architectural Allocation');
@@ -313,19 +281,8 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
         }));
       }
 
-      if (allTurns.length > 0) {
-        const res = await api.ingestMeeting({
-          meeting_title: meetingTitle || 'Live Audio Sync',
-          date: today,
-          turns: allTurns,
-        });
-        onIngestSuccess(res.meeting_id);
-        onClose();
-        return;
-      }
-
-      // 2. If no text turns yet, encode recorded microphone PCM chunks to a real .wav file and transcribe via backend!
-      if (pcmChunksRef.current.length > 0 && audioContextRef.current) {
+      // 2. Prefer acoustic voiceprint diarization whenever live PCM audio was captured
+      if (pcmChunksRef.current.length > 0 && audioContextRef.current && activeTab !== 'editor') {
         const totalSamples = pcmChunksRef.current.reduce((acc, c) => acc + c.length, 0);
         if (totalSamples > 0) {
           const allSamples = new Float32Array(totalSamples);
@@ -335,17 +292,34 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
             offset += chunk.length;
           }
 
-          const wavBlob = encodeWAV(allSamples, audioContextRef.current.sampleRate);
+          const wavBlob = encodeWavBlob(allSamples, audioContextRef.current.sampleRate);
           const formData = new FormData();
           formData.append('file', wavBlob, 'live_speech_recording.wav');
           formData.append('meeting_title', meetingTitle || 'Live Voice Recording');
           formData.append('date', today);
+          if (allTurns.length > 0) {
+            const fallbackLines = allTurns
+              .map((t) => `${t.speaker} (${t.timestamp}): ${t.text}`)
+              .join('\n');
+            formData.append('fallback_text', fallbackLines);
+          }
 
           const res = await api.uploadMeeting(formData);
           onIngestSuccess(res.meeting_id);
           onClose();
           return;
         }
+      }
+
+      if (allTurns.length > 0) {
+        const res = await api.ingestMeeting({
+          meeting_title: meetingTitle || 'Live Audio Sync',
+          date: today,
+          turns: allTurns,
+        });
+        onIngestSuccess(res.meeting_id);
+        onClose();
+        return;
       }
 
       setError('No audio recorded or spoken turns detected yet. Speak into your microphone or paste a script.');
@@ -379,6 +353,20 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
     setRecordedDuration(0);
     setError(null);
     setStatusMessage(null);
+  };
+
+  const handleDownloadRecordedAudio = () => {
+    if (pcmChunksRef.current.length === 0 || !audioContextRef.current) return;
+    const totalSamples = pcmChunksRef.current.reduce((acc, c) => acc + c.length, 0);
+    if (totalSamples <= 0) return;
+    const allSamples = new Float32Array(totalSamples);
+    let offset = 0;
+    for (const chunk of pcmChunksRef.current) {
+      allSamples.set(chunk, offset);
+      offset += chunk.length;
+    }
+    const wavBlob = encodeWavBlob(allSamples, audioContextRef.current.sampleRate);
+    downloadAudioBlob(wavBlob, meetingTitle || 'live_speech_recording');
   };
 
   const hasContentToSubmit =
@@ -478,6 +466,18 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
               >
                 <Square className="w-3.5 h-3.5 text-rose-400 fill-rose-400" />
                 <span>Pause recording</span>
+              </button>
+            )}
+
+            {pcmChunksRef.current.length > 0 && !isListening && (
+              <button
+                type="button"
+                onClick={handleDownloadRecordedAudio}
+                className="px-3 py-1.5 rounded-[6px] text-xs font-medium bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-zinc-200 flex items-center space-x-1.5 transition"
+                title="Download recorded audio as .wav"
+              >
+                <Download className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Download .wav</span>
               </button>
             )}
 

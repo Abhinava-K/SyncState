@@ -207,3 +207,9 @@ class AuthResponse(BaseModel):
     active_workspace: WorkspaceInfo
     workspaces: List[WorkspaceInfo]
 
+class SpeakerRenameRequest(BaseModel):
+    old_speaker: str = Field(..., min_length=1, max_length=120)
+    new_speaker: str = Field(..., min_length=1, max_length=120)
+    save_voiceprint: bool = False
+    consent_accepted: bool = False
+

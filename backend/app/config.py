@@ -1,4 +1,5 @@
 import os
+import secrets
 from typing import Optional
 
 # Try importing BaseSettings, otherwise fallback to BaseModel or standard class
@@ -45,4 +46,24 @@ class Settings(BaseConfig):
     # Storage
     DATABASE_PATH: str = os.getenv("DATABASE_PATH", "syncstate.db")
 
+def _load_or_create_auth_secret(db_path: str) -> str:
+    env_secret = os.getenv("AUTH_SECRET")
+    if env_secret:
+        return env_secret
+    secret_dir = os.path.dirname(os.path.abspath(db_path)) or "."
+    secret_file = os.path.join(secret_dir, ".syncstate_auth_secret")
+    try:
+        if os.path.exists(secret_file):
+            with open(secret_file, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if len(val) >= 32:
+                    return val
+        val = secrets.token_hex(32)
+        with open(secret_file, "w", encoding="utf-8") as f:
+            f.write(val)
+        return val
+    except Exception:
+        return secrets.token_hex(32)
+
 settings = Settings()
+settings.AUTH_SECRET = _load_or_create_auth_secret(settings.DATABASE_PATH)
