@@ -8,7 +8,9 @@ import {
   MeetingSpeakersResponse,
   EnrolledSpeakerProfile,
   AudioAnalyzeResponse,
+  IngestJobStatus,
 } from './types';
+import { BrowserCluster, BrowserSegment } from './utils/audioWav';
 
 const API_BASE = (import.meta.env.VITE_API_URL as string)?.replace(/\/$/, '') || '/api';
 
@@ -147,15 +149,76 @@ export const api = {
     fetchJson<{ status: string; message: string }>(`/meetings/${meetingId}`, {
       method: 'DELETE',
     }),
-  ingestMeeting: (payload: { meeting_title: string; date: string; turns?: any[]; raw_text?: string }) =>
+  ingestMeeting: (payload: {
+    meeting_title: string;
+    date: string;
+    turns?: any[];
+    raw_text?: string;
+    speaker_clusters?: Record<string, BrowserCluster>;
+  }) =>
     fetchJson<MeetingIngestResponse>('/meetings/ingest', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   uploadMeeting: (formData: FormData) =>
     postFormData<MeetingIngestResponse>('/meetings/upload', formData),
+  uploadMeetingAsync: (formData: FormData) =>
+    postFormData<IngestJobStatus>('/meetings/upload-async', formData),
+  getIngestJob: (jobId: string) =>
+    fetchJson<IngestJobStatus>(`/meetings/jobs/${jobId}`),
+  getMeetingCapabilities: () =>
+    fetchJson<{ gemini_audio_enabled: boolean; max_upload_mb: number; chunk_window_sec: number }>(
+      '/meetings/capabilities'
+    ),
+  transcribeAudioChunk: (formData: FormData) =>
+    postFormData<{ turns: any[]; offset_sec: number }>('/meetings/transcribe-chunk', formData),
+  uploadMeetingAndPoll: async (
+    formData: FormData,
+    onProgress?: (pct: number, stage: string) => void,
+    signal?: AbortSignal
+  ): Promise<MeetingIngestResponse> => {
+    const queued = await postFormData<IngestJobStatus>('/meetings/upload-async', formData);
+    onProgress?.(queued.progress_pct, queued.stage);
+    const maxPolls = 180; // ~2 min max polling window
+    for (let i = 0; i < maxPolls; i++) {
+      if (signal?.aborted) {
+        throw new Error('Upload cancelled.');
+      }
+      await new Promise((r) => setTimeout(r, 650));
+      if (signal?.aborted) {
+        throw new Error('Upload cancelled.');
+      }
+      const status = await fetchJson<IngestJobStatus>(`/meetings/jobs/${queued.job_id}`);
+      onProgress?.(status.progress_pct, status.stage);
+      if (status.status === 'completed' && status.result) {
+        return status.result;
+      }
+      if (status.status === 'failed') {
+        throw new Error(status.error || 'Background ingest job failed.');
+      }
+    }
+    throw new Error('Ingest job timed out waiting for completion.');
+  },
   analyzeAudioFile: (formData: FormData) =>
     postFormData<AudioAnalyzeResponse>('/meetings/speakers/analyze', formData),
+  matchClientVoiceprints: (payload: {
+    segments: BrowserSegment[];
+    clusters: Record<string, BrowserCluster>;
+  }) =>
+    fetchJson<AudioAnalyzeResponse>('/meetings/speakers/match', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getBiometricPolicy: () =>
+    fetchJson<{ workspace_id: string; voiceprints_enabled: boolean }>('/meetings/speakers/policy'),
+  updateBiometricPolicy: (payload: { voiceprints_enabled: boolean; purge_existing?: boolean }) =>
+    fetchJson<{ status: string; workspace_id: string; voiceprints_enabled: boolean; purged_existing: boolean }>(
+      '/meetings/speakers/policy',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
   getDecisionLedger: () => fetchJson<any[]>('/meetings/memory/ledger'),
 
   // Speaker Diarization & Voiceprint Profiles

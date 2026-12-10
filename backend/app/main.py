@@ -52,7 +52,8 @@ async def health_check():
         "status": "healthy",
         "service": "SyncState Agent API",
         "integration_mode": settings.INTEGRATION_MODE,
-        "database": settings.DATABASE_PATH
+        "database": settings.DATABASE_PATH,
+        "gemini_audio_enabled": bool(settings.GEMINI_API_KEY),
     }
 
 @app.post("/api/reset")

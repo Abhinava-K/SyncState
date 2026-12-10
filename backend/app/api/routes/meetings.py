@@ -1,9 +1,10 @@
+import asyncio
 import re
 import uuid
 import json
 from datetime import datetime
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Header
-from typing import List, Dict, Any, Optional
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Header, status
+from typing import List, Dict, Any, Optional, Callable, Set
 from app.database import db
 from app.security import extract_bearer_user_id
 from app.schemas.payloads import (
@@ -16,6 +17,9 @@ from app.schemas.payloads import (
     ConflictRecord,
     DecisionStatus,
     SpeakerRenameRequest,
+    ClientVoiceMatchRequest,
+    BiometricPolicyUpdateRequest,
+    IngestJobStatusResponse,
 )
 from app.services.extractor_service import extractor_service
 from app.services.memory_service import memory_service
@@ -23,6 +27,9 @@ from app.services.audit_service import audit_service
 from app.services.voiceprint_service import voiceprint_service
 
 router = APIRouter(prefix="/api/meetings", tags=["Meetings"])
+
+# Keep strong references to running async ingest tasks so Python GC never cancels them prematurely
+_BACKGROUND_TASKS: Set[asyncio.Task] = set()
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB upload limit to prevent OOM on web dynos
 
@@ -92,33 +99,42 @@ async def _process_turns_and_audit(
     # 2. Extract decisions, new action items, and lifecycle updates
     decisions, action_items, action_updates = await extractor_service.extract_items(turns, meeting_id)
 
-    # 3. Vector embedding & Cross-meeting decision audit
+    # 3. Vector embedding & Cross-meeting decision audit (parallelized cleanly)
     all_conflicts: List[ConflictRecord] = []
-    decisions_to_store = []
+    decisions_to_store: List[Dict[str, Any]] = []
 
-    for dec in decisions:
-        dec_dict = dec.model_dump()
-        embed_text = f"Topic: {dec.topic}. Statement: {dec.statement}"
-        dec_dict["embedding"] = await memory_service.get_embedding(embed_text)
-        decisions_to_store.append(dec_dict)
+    if decisions:
+        past_decisions_cache = db.get_all_active_decisions(exclude_meeting_id=meeting_id, workspace_id=workspace_id)
 
-        # Retrieve similar historical decisions from past meetings in this workspace
-        similar_past = await memory_service.search_similar_decisions(
-            topic=dec.topic,
-            statement=dec.statement,
-            exclude_meeting_id=meeting_id,
-            top_k=3,
-            threshold=0.50,
-            workspace_id=workspace_id
-        )
+        async def _audit_one_decision(dec: ExtractedDecision):
+            dec_dict = dec.model_dump()
+            embed_text = f"Topic: {dec.topic}. Statement: {dec.statement}"
+            dec_vec = await memory_service.get_embedding(embed_text)
+            dec_dict["embedding"] = dec_vec
 
-        if similar_past:
-            conflicts = await audit_service.audit_decision_conflicts(
-                candidate_decision=dec_dict,
-                historical_matches=similar_past,
-                meeting_id=meeting_id
+            similar_past = await memory_service.search_similar_decisions(
+                topic=dec.topic,
+                statement=dec.statement,
+                exclude_meeting_id=meeting_id,
+                top_k=3,
+                threshold=0.50,
+                workspace_id=workspace_id,
+                precomputed_embedding=dec_vec,
+                past_decisions_cache=past_decisions_cache,
             )
-            all_conflicts.extend(conflicts)
+            found_conflicts: List[ConflictRecord] = []
+            if similar_past:
+                found_conflicts = await audit_service.audit_decision_conflicts(
+                    candidate_decision=dec_dict,
+                    historical_matches=similar_past,
+                    meeting_id=meeting_id,
+                )
+            return dec_dict, found_conflicts
+
+        audit_results = await asyncio.gather(*(_audit_one_decision(d) for d in decisions))
+        for dec_dict, found_conflicts in audit_results:
+            decisions_to_store.append(dec_dict)
+            all_conflicts.extend(found_conflicts)
 
     # 4. Action Item Cross-Meeting Architectural Collisions (Dependency Deadlocks & Owner Disputes)
     past_tasks = db.get_all_active_tasks(workspace_id=workspace_id)
@@ -269,10 +285,12 @@ async def _process_turns_and_audit(
 @router.post("/ingest", response_model=MeetingIngestResponse)
 async def ingest_meeting(
     payload: TranscriptIngestRequest,
-    x_workspace_id: Optional[str] = Header("ws_default")
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
 ):
     meeting_id = f"meet_{uuid.uuid4().hex[:8]}"
-    ws_id = x_workspace_id or "ws_default"
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
 
     if payload.turns and len(payload.turns) > 0:
         turns = payload.turns
@@ -281,7 +299,27 @@ async def ingest_meeting(
     else:
         raise HTTPException(status_code=400, detail="Either 'turns' or 'raw_text' must be provided.")
 
-    return await _process_turns_and_audit(meeting_id, payload.meeting_title, payload.date, turns, workspace_id=ws_id)
+    clusters_to_save: Dict[str, Dict[str, Any]] = {}
+    if payload.speaker_clusters:
+        raw_clusters = {
+            k: v.model_dump() for k, v in payload.speaker_clusters.items()
+        }
+        biometrics_enabled = db.get_workspace_biometric_policy(ws_id)
+        known_profiles = db.get_speaker_profiles(ws_id) if biometrics_enabled else []
+        if known_profiles:
+            _, matched_clusters, remap = voiceprint_service.match_client_clusters([], raw_clusters, known_profiles)
+            if remap:
+                for t in turns:
+                    if t.speaker in remap:
+                        t.speaker = remap[t.speaker]
+            clusters_to_save = matched_clusters
+        else:
+            clusters_to_save = raw_clusters
+
+    res = await _process_turns_and_audit(meeting_id, payload.meeting_title, payload.date, turns, workspace_id=ws_id)
+    if clusters_to_save:
+        db.save_meeting_speaker_clusters(meeting_id, ws_id, clusters_to_save)
+    return res
 
 def _parse_ts_seconds(ts: str) -> Optional[float]:
     if not ts:
@@ -378,26 +416,26 @@ def _align_turns_with_acoustic_segments(
     return aligned
 
 
-@router.post("/upload", response_model=MeetingIngestResponse)
-async def upload_meeting_file(
-    file: UploadFile = File(...),
-    meeting_title: str = Form(...),
-    date: str = Form(...),
-    fallback_text: Optional[str] = Form(None),
-    x_workspace_id: Optional[str] = Header("ws_default"),
-    authorization: Optional[str] = Header(None),
-):
-    meeting_id = f"meet_{uuid.uuid4().hex[:8]}"
-    ws_id = _resolve_ws_id(x_workspace_id)
-    _authorize_workspace(ws_id, authorization)
-    filename = (file.filename or "").lower()
-    content_bytes = await file.read()
-    if len(content_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
+async def _process_uploaded_file_bytes(
+    meeting_id: str,
+    ws_id: str,
+    filename: str,
+    content_bytes: bytes,
+    meeting_title: str,
+    date: str,
+    fallback_text: Optional[str] = None,
+    client_acoustic_json: Optional[str] = None,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
+) -> MeetingIngestResponse:
+    def _report(pct: int, stage: str) -> None:
+        if progress_cb:
+            progress_cb(pct, stage)
 
     turns: List[DiarizedTurn] = []
     acoustic_segments: List[Dict[str, Any]] = []
     acoustic_clusters: Dict[str, Dict[str, Any]] = {}
+    biometrics_enabled = db.get_workspace_biometric_policy(ws_id)
+    known_profiles = db.get_speaker_profiles(ws_id) if biometrics_enabled else []
 
     # 1. Audio Formats (.wav, .mp3, .m4a, .webm, .ogg)
     if any(filename.endswith(ext) for ext in [".wav", ".mp3", ".m4a", ".webm", ".ogg"]):
@@ -407,20 +445,37 @@ async def upload_meeting_file(
         elif filename.endswith(".m4a"): mime = "audio/m4a"
         elif filename.endswith(".ogg"): mime = "audio/ogg"
 
-        # Lightweight pure-Python acoustic diarization + per-speaker turn chunking for .wav
+        _report(20, "Matching acoustic voiceprints")
         speaker_chunks: List[Dict[str, Any]] = []
-        if filename.endswith(".wav"):
+        used_client_vectors = False
+
+        # Fast-path: use pre-computed browser Web Worker 30-d vectors when provided (saves upload size + CPU!)
+        if client_acoustic_json:
             try:
-                known_profiles = db.get_speaker_profiles(ws_id)
-                speaker_chunks, acoustic_clusters = voiceprint_service.build_speaker_turn_wavs(
+                parsed_client = json.loads(client_acoustic_json)
+                raw_segs = parsed_client.get("segments") or []
+                raw_cls = parsed_client.get("clusters") or {}
+                if raw_segs or raw_cls:
+                    acoustic_segments, acoustic_clusters, _ = voiceprint_service.match_client_clusters(
+                        raw_segs, raw_cls, known_profiles
+                    )
+                    used_client_vectors = True
+            except Exception:
+                used_client_vectors = False
+
+        # Fallback: compute acoustic diarization / chunking directly from .wav if browser vectors weren't supplied
+        if filename.endswith(".wav") and (not used_client_vectors or not extractor_service.api_key):
+            try:
+                speaker_chunks, wav_clusters = voiceprint_service.build_speaker_turn_wavs(
                     content_bytes, known_profiles
                 )
-                acoustic_segments = speaker_chunks
+                if not used_client_vectors:
+                    acoustic_segments = speaker_chunks
+                    acoustic_clusters = wav_clusters
             except Exception:
-                speaker_chunks, acoustic_segments, acoustic_clusters = [], [], {}
+                speaker_chunks = []
 
-        # Prefer Gemini multimodal transcription when configured (supports speaker timeline hints),
-        # falling back to chunked SpeechRecognition across every speaker turn so long meetings never truncate.
+        _report(45, "Transcribing & separating speakers")
         used_chunked_stt = False
         if extractor_service.api_key:
             try:
@@ -451,7 +506,6 @@ async def upload_meeting_file(
         if acoustic_segments and not used_chunked_stt:
             turns = _align_turns_with_acoustic_segments(turns, acoustic_segments)
 
-        # Normalize unnamed Speaker N labels cleanly starting at Speaker 1
         if turns:
             used_speakers_in_order: List[str] = []
             for t in turns:
@@ -468,23 +522,20 @@ async def upload_meeting_file(
                     if t.speaker in unknown_remap:
                         t.speaker = unknown_remap[t.speaker]
 
-            # When Gemini produced clean multi-speaker turns, compute acoustic voiceprint clusters
-            # directly aligned to those turn timestamps AND verify against enrolled workspace profiles.
-            if filename.endswith(".wav") and not used_chunked_stt:
+            if filename.endswith(".wav") and not used_chunked_stt and not used_client_vectors:
                 try:
                     from app.services.voiceprint_service import cosine_similarity
                     turn_clusters = voiceprint_service.extract_clusters_from_turns(content_bytes, turns)
                     if turn_clusters:
-                        profiles = db.get_speaker_profiles(ws_id)
                         cluster_profile_remap: Dict[str, str] = {}
-                        if profiles:
+                        if known_profiles:
                             for lbl, cinfo in turn_clusters.items():
                                 if not lbl.startswith("Speaker "):
                                     continue
                                 best_pname = None
                                 best_psim = 0.0
                                 second_psim = 0.0
-                                for prof in profiles:
+                                for prof in known_profiles:
                                     sim = cosine_similarity(cinfo["embedding"], prof.get("embedding", []))
                                     if sim > best_psim:
                                         second_psim = best_psim
@@ -492,7 +543,7 @@ async def upload_meeting_file(
                                         best_pname = prof["name"]
                                     elif sim > second_psim:
                                         second_psim = sim
-                                margin_ok = len(profiles) < 2 or (best_psim - second_psim) >= 0.03
+                                margin_ok = len(known_profiles) < 2 or (best_psim - second_psim) >= 0.03
                                 if best_pname and best_psim >= voiceprint_service.PROFILE_MATCH_THRESHOLD and margin_ok:
                                     cluster_profile_remap[lbl] = best_pname
                                     cinfo["matched_profile_name"] = best_pname
@@ -556,10 +607,312 @@ async def upload_meeting_file(
     if not turns:
         raise HTTPException(status_code=400, detail="Could not parse any speaker turns from uploaded file.")
 
+    _report(80, "Extracting decisions, actions & conflict audit")
     result = await _process_turns_and_audit(meeting_id, meeting_title, date, turns, workspace_id=ws_id)
     if acoustic_clusters:
         db.save_meeting_speaker_clusters(meeting_id, ws_id, acoustic_clusters)
     return result
+
+
+@router.post("/upload", response_model=MeetingIngestResponse)
+async def upload_meeting_file(
+    file: UploadFile = File(...),
+    meeting_title: str = Form(...),
+    date: str = Form(...),
+    fallback_text: Optional[str] = Form(None),
+    client_acoustic_json: Optional[str] = Form(None),
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    meeting_id = f"meet_{uuid.uuid4().hex[:8]}"
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    filename = (file.filename or "").lower()
+    content_bytes = await file.read()
+    if len(content_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
+
+    return await _process_uploaded_file_bytes(
+        meeting_id=meeting_id,
+        ws_id=ws_id,
+        filename=filename,
+        content_bytes=content_bytes,
+        meeting_title=meeting_title,
+        date=date,
+        fallback_text=fallback_text,
+        client_acoustic_json=client_acoustic_json,
+    )
+
+
+async def _run_async_upload_job(
+    job_id: str,
+    meeting_id: str,
+    ws_id: str,
+    filename: str,
+    content_bytes: bytes,
+    meeting_title: str,
+    date: str,
+    fallback_text: Optional[str],
+    client_acoustic_json: Optional[str],
+) -> None:
+    try:
+        def _progress(pct: int, stage: str) -> None:
+            db.update_ingest_job(job_id, "processing", pct, stage, meeting_id=meeting_id)
+
+        db.update_ingest_job(job_id, "processing", 15, "Starting pipeline", meeting_id=meeting_id)
+        await _process_uploaded_file_bytes(
+            meeting_id=meeting_id,
+            ws_id=ws_id,
+            filename=filename,
+            content_bytes=content_bytes,
+            meeting_title=meeting_title,
+            date=date,
+            fallback_text=fallback_text,
+            client_acoustic_json=client_acoustic_json,
+            progress_cb=_progress,
+        )
+        db.update_ingest_job(job_id, "completed", 100, "Completed", meeting_id=meeting_id)
+    except HTTPException as he:
+        db.update_ingest_job(job_id, "failed", 100, "Failed", error=str(he.detail))
+    except Exception as exc:
+        db.update_ingest_job(job_id, "failed", 100, "Failed", error=str(exc))
+
+
+@router.post("/upload-async", response_model=IngestJobStatusResponse, status_code=status.HTTP_202_ACCEPTED)
+async def upload_meeting_file_async(
+    file: UploadFile = File(...),
+    meeting_title: str = Form(...),
+    date: str = Form(...),
+    fallback_text: Optional[str] = Form(None),
+    client_acoustic_json: Optional[str] = Form(None),
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    filename = (file.filename or "").lower()
+    content_bytes = await file.read()
+    if len(content_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
+
+    job_id = f"job_{uuid.uuid4().hex[:10]}"
+    meeting_id = f"meet_{uuid.uuid4().hex[:8]}"
+    db.create_ingest_job(job_id, ws_id, "Queued for processing")
+
+    task = asyncio.create_task(
+        _run_async_upload_job(
+            job_id=job_id,
+            meeting_id=meeting_id,
+            ws_id=ws_id,
+            filename=filename,
+            content_bytes=content_bytes,
+            meeting_title=meeting_title,
+            date=date,
+            fallback_text=fallback_text,
+            client_acoustic_json=client_acoustic_json,
+        )
+    )
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+    return IngestJobStatusResponse(
+        job_id=job_id,
+        workspace_id=ws_id,
+        status="queued",
+        progress_pct=5,
+        stage="Queued for processing",
+        meeting_id=meeting_id,
+    )
+
+
+@router.get("/jobs/{job_id}", response_model=IngestJobStatusResponse)
+async def get_ingest_job_status(
+    job_id: str,
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    job = db.get_ingest_job(job_id, ws_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Ingest job not found in this workspace.")
+
+    result = None
+    if job["status"] == "completed" and job.get("meeting_id"):
+        try:
+            result = await get_meeting_details(job["meeting_id"])
+        except Exception:
+            result = None
+
+    return IngestJobStatusResponse(
+        job_id=job["id"],
+        workspace_id=job["workspace_id"],
+        status=job["status"],
+        progress_pct=int(job.get("progress_pct") or 0),
+        stage=job.get("stage") or "Processing",
+        meeting_id=job.get("meeting_id"),
+        error=job.get("error"),
+        result=result,
+    )
+
+
+@router.get("/capabilities")
+async def get_meeting_capabilities():
+    return {
+        "gemini_audio_enabled": bool(extractor_service.api_key),
+        "max_upload_mb": int(MAX_UPLOAD_BYTES / (1024 * 1024)),
+        "chunk_window_sec": 240,
+    }
+
+@router.post("/transcribe-chunk")
+async def transcribe_audio_chunk(
+    file: UploadFile = File(...),
+    offset_sec: float = Form(0.0),
+    speaker_hints_json: Optional[str] = Form(None),
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    """
+    Transcribe a windowed audio slice (<= 5 min) cleanly in parallel for multi-hour recordings.
+    Offsets timestamps by `offset_sec` and aligns speakers against global workspace hints.
+    """
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    filename = (file.filename or "").lower()
+    content_bytes = await file.read()
+    if len(content_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio chunk exceeds the 25 MB limit.")
+
+    mime = "audio/wav"
+    if filename.endswith(".mp3"): mime = "audio/mp3"
+    elif filename.endswith(".webm"): mime = "audio/webm"
+    elif filename.endswith(".m4a"): mime = "audio/m4a"
+    elif filename.endswith(".ogg"): mime = "audio/ogg"
+
+    local_hints: List[Dict[str, Any]] = []
+    if speaker_hints_json:
+        try:
+            raw_hints = json.loads(speaker_hints_json)
+            for h in raw_hints:
+                # Shift global timestamps into chunk-local seconds
+                s_loc = max(0.0, float(h.get("start_sec") or 0.0) - offset_sec)
+                e_loc = max(0.0, float(h.get("end_sec") or 0.0) - offset_sec)
+                if e_loc > s_loc:
+                    local_hints.append({
+                        "start_sec": s_loc,
+                        "end_sec": e_loc,
+                        "speaker": h.get("speaker") or "Speaker 1",
+                        "matched_profile": h.get("matched_profile"),
+                    })
+        except Exception:
+            local_hints = []
+
+    turns: List[DiarizedTurn] = []
+    if extractor_service.api_key:
+        try:
+            turns = await extractor_service.transcribe_audio_with_gemini(
+                content_bytes, mime, speaker_hints=local_hints or None
+            )
+        except Exception:
+            turns = []
+
+    if not turns:
+        if filename.endswith(".wav"):
+            biometrics_enabled = db.get_workspace_biometric_policy(ws_id)
+            known_profiles = db.get_speaker_profiles(ws_id) if biometrics_enabled else []
+            chunks, _ = voiceprint_service.build_speaker_turn_wavs(content_bytes, known_profiles)
+            if chunks:
+                turns = await extractor_service.transcribe_speaker_chunks(chunks)
+        if not turns:
+            try:
+                turns = extractor_service.transcribe_audio_bytes(content_bytes)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Chunk transcription failed: {str(exc)}")
+
+    if local_hints and turns:
+        turns = _align_turns_with_acoustic_segments(turns, local_hints)
+
+    # Shift chunk-local MM:SS timestamps by offset_sec into global meeting timeline
+    offset_turns: List[Dict[str, Any]] = []
+    for idx, t in enumerate(turns):
+        loc_sec = _parse_ts_seconds(t.timestamp)
+        global_sec = max(0.0, (loc_sec if loc_sec is not None else 0.0) + offset_sec)
+        mins = int(global_sec // 60)
+        secs = int(global_sec % 60)
+        offset_turns.append({
+            "turn_index": idx,
+            "speaker": t.speaker,
+            "timestamp": f"{mins:02d}:{secs:02d}",
+            "text": t.text,
+        })
+
+    return {"turns": offset_turns, "offset_sec": offset_sec}
+
+@router.post("/speakers/match")
+async def match_client_voiceprints(
+    payload: ClientVoiceMatchRequest,
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    """
+    Zero-audio endpoint: receives browser-computed 30-d voiceprint clusters & segments JSON (~2 KB)
+    and matches them against saved workspace profiles in <2ms.
+    """
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    biometrics_enabled = db.get_workspace_biometric_policy(ws_id)
+    known_profiles = db.get_speaker_profiles(ws_id) if biometrics_enabled else []
+
+    raw_segs = [s.model_dump() for s in payload.segments]
+    raw_cls = {k: v.model_dump() for k, v in payload.clusters.items()}
+    matched_segs, matched_cls, _ = voiceprint_service.match_client_clusters(raw_segs, raw_cls, known_profiles)
+
+    speakers_summary = [
+        {
+            "speaker_label": info["speaker_label"],
+            "sample_count": info["sample_count"],
+            "total_duration_sec": round(float(info["total_duration_sec"] or 0.0), 1),
+            "matched_profile_name": info.get("matched_profile_name"),
+            "confidence": round(float(info.get("confidence") or 0.0), 3),
+        }
+        for info in matched_cls.values()
+    ]
+    return {
+        "segments": matched_segs,
+        "speakers": speakers_summary,
+        "enrolled_profiles_count": len(known_profiles),
+        "voiceprints_enabled": biometrics_enabled,
+    }
+
+
+@router.get("/speakers/policy")
+async def get_biometric_policy(
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    return {
+        "workspace_id": ws_id,
+        "voiceprints_enabled": db.get_workspace_biometric_policy(ws_id),
+    }
+
+
+@router.patch("/speakers/policy")
+async def update_biometric_policy(
+    payload: BiometricPolicyUpdateRequest,
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    db.set_workspace_biometric_policy(ws_id, payload.voiceprints_enabled, purge_existing=payload.purge_existing)
+    return {
+        "status": "success",
+        "workspace_id": ws_id,
+        "voiceprints_enabled": payload.voiceprints_enabled,
+        "purged_existing": bool(not payload.voiceprints_enabled and payload.purge_existing),
+    }
 
 @router.post("/speakers/analyze")
 async def analyze_audio_speakers(
@@ -709,6 +1062,11 @@ async def rename_meeting_speaker_endpoint(
         raise HTTPException(
             status_code=400,
             detail="Explicit biometric voiceprint consent is required before saving a voiceprint.",
+        )
+    if payload.save_voiceprint and not db.get_workspace_biometric_policy(ws_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Biometric voiceprint storage is disabled by your workspace policy.",
         )
 
     meeting = db.get_meeting(meeting_id, workspace_id=ws_id)

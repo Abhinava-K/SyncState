@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List, Optional, Literal
+from typing import List, Optional, Literal, Dict
 from enum import Enum
 from datetime import datetime
 
@@ -108,11 +108,27 @@ class ConflictRecord(BaseModel):
     resolved: bool = False
     resolution_choice: Optional[Literal["OVERRIDE_PAST", "EDIT_NEW", "DISMISS"]] = None
 
+class ClientAcousticSegment(BaseModel):
+    start_sec: float
+    end_sec: float
+    speaker: str
+    confidence: float = 1.0
+    matched_profile: Optional[str] = None
+
+class AcousticClusterInput(BaseModel):
+    speaker_label: str
+    embedding: List[float]
+    sample_count: int = 1
+    total_duration_sec: float = 0.0
+    matched_profile_name: Optional[str] = None
+    confidence: float = 0.0
+
 class TranscriptIngestRequest(BaseModel):
     meeting_title: str
     date: str
     turns: Optional[List[DiarizedTurn]] = None
     raw_text: Optional[str] = None
+    speaker_clusters: Optional[Dict[str, AcousticClusterInput]] = None
 
 class MeetingIngestResponse(BaseModel):
     meeting_id: str
@@ -212,4 +228,22 @@ class SpeakerRenameRequest(BaseModel):
     new_speaker: str = Field(..., min_length=1, max_length=120)
     save_voiceprint: bool = False
     consent_accepted: bool = False
+
+class ClientVoiceMatchRequest(BaseModel):
+    segments: List[ClientAcousticSegment] = []
+    clusters: Dict[str, AcousticClusterInput] = {}
+
+class BiometricPolicyUpdateRequest(BaseModel):
+    voiceprints_enabled: bool
+    purge_existing: bool = False
+
+class IngestJobStatusResponse(BaseModel):
+    job_id: str
+    workspace_id: str
+    status: Literal["queued", "processing", "completed", "failed"]
+    progress_pct: int = 0
+    stage: str = "Queued"
+    meeting_id: Optional[str] = None
+    error: Optional[str] = None
+    result: Optional[MeetingIngestResponse] = None
 

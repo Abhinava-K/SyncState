@@ -82,18 +82,26 @@ class MemoryService:
         exclude_meeting_id: Optional[str] = None,
         top_k: int = 3,
         threshold: float = 0.50,
-        workspace_id: str = "ws_default"
+        workspace_id: str = "ws_default",
+        precomputed_embedding: Optional[List[float]] = None,
+        past_decisions_cache: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Hybrid retrieval combining topic domain matching and dense semantic vector similarity.
         """
         query_text = f"Topic: {topic}. Statement: {statement}"
-        query_vec = await self.get_embedding(query_text)
+        query_vec = precomputed_embedding if precomputed_embedding else await self.get_embedding(query_text)
         
-        past_decisions = db.get_all_active_decisions(exclude_meeting_id=exclude_meeting_id, workspace_id=workspace_id)
+        past_decisions = (
+            past_decisions_cache
+            if past_decisions_cache is not None
+            else db.get_all_active_decisions(exclude_meeting_id=exclude_meeting_id, workspace_id=workspace_id)
+        )
         scored_candidates = []
 
         for dec in past_decisions:
+            if exclude_meeting_id and dec.get("meeting_id") == exclude_meeting_id:
+                continue
             dec_vec = dec.get("embedding")
             if not dec_vec:
                 dec_text = f"Topic: {dec['topic']}. Statement: {dec['statement']}"

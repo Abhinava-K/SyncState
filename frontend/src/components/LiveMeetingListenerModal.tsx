@@ -16,7 +16,7 @@ import {
 import { api } from '../api';
 import { DiarizedTurn } from '../types';
 import { getMonogram } from '../utils/formatters';
-import { encodeWavBlob, downloadAudioBlob } from '../utils/audioWav';
+import { encodeWavBlob, downloadAudioBlob, runVoiceprintWorker, downsampleFloat32To16k } from '../utils/audioWav';
 
 interface Props {
   onClose: () => void;
@@ -292,7 +292,9 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
             offset += chunk.length;
           }
 
-          const wavBlob = encodeWavBlob(allSamples, audioContextRef.current.sampleRate);
+          const sampleRate = audioContextRef.current.sampleRate;
+          const mono16k = downsampleFloat32To16k(allSamples, sampleRate);
+          const wavBlob = encodeWavBlob(mono16k, 16000);
           const formData = new FormData();
           formData.append('file', wavBlob, 'live_speech_recording.wav');
           formData.append('meeting_title', meetingTitle || 'Live Voice Recording');
@@ -304,7 +306,16 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
             formData.append('fallback_text', fallbackLines);
           }
 
-          const res = await api.uploadMeeting(formData);
+          try {
+            const clientAcoustic = await runVoiceprintWorker(mono16k);
+            formData.append('client_acoustic_json', JSON.stringify(clientAcoustic));
+          } catch {
+            // Backend falls back seamlessly to Python DSP if worker skipped
+          }
+
+          const res = await api.uploadMeetingAndPoll(formData, (_pct, stage) => {
+            setStatusMessage(stage);
+          });
           onIngestSuccess(res.meeting_id);
           onClose();
           return;

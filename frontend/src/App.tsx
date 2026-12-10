@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { api, setActiveWorkspaceId } from './api';
+import { api, setActiveWorkspaceId, setAuthToken } from './api';
 import { MeetingIngestResponse, MeetingSummaryItem, WeeklyDigestResponse, UserInfo, WorkspaceInfo, AuthResponse } from './types';
 import { TranscriptViewer } from './components/TranscriptViewer';
 import { ConflictDiffCard } from './components/ConflictDiffCard';
@@ -253,11 +253,19 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [meetings, isCommitting, unresolvedConflicts.length, approvedCount, showCommandPalette, showCleanSlateModal]);
 
-  // Load meetings list & profile on mount
+  // Load user profile first so workspace scope is synchronized before fetching meetings
   useEffect(() => {
-    loadUserProfile();
-    refreshMeetings();
-    loadConfig();
+    let active = true;
+    (async () => {
+      await loadUserProfile();
+      if (active) {
+        refreshMeetings();
+        loadConfig();
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const loadUserProfile = async () => {
@@ -274,10 +282,20 @@ export const App: React.FC = () => {
       }
       if (auth && auth.active_workspace) setActiveWorkspace(auth.active_workspace);
       if (auth && auth.workspaces) setWorkspaces(auth.workspaces);
-    } catch (e) {
-      // Token or user is invalid, clear state
+    } catch {
+      // Clear stale session state and prompt sign-in instead of silently dropping into ws_default
       localStorage.removeItem('syncstate_user');
+      localStorage.removeItem('syncstate_workspace_id');
+      setAuthToken(null);
       setCurrentUser(null);
+      setActiveWorkspace({
+        id: 'ws_default',
+        name: 'Core Engineering Team',
+        slug: 'core-eng',
+        role: 'admin',
+      });
+      setShowAuthModal(true);
+      showNotice('error', 'Session expired — please sign in again to load your workspace.');
     }
   };
 

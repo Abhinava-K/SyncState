@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, Upload, FileText, Sparkles, AlertTriangle, Mic, MicOff, FileUp, CheckCircle, Download, Activity } from 'lucide-react';
+import { X, FileText, AlertTriangle, Mic, MicOff, FileUp, CheckCircle, Download, Activity } from 'lucide-react';
 import { api } from '../api';
 import { AudioAnalyzeResponse } from '../types';
-import { convertAudioBlobToWav, downloadAudioBlob } from '../utils/audioWav';
+import { analyzeAudioInBrowser, downloadAudioBlob, encodeWavBlob, sliceSamplesToWavChunks } from '../utils/audioWav';
 
 function isAudioFilename(name: string): boolean {
   const lower = name.toLowerCase();
@@ -39,9 +39,17 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
   const [recordDuration, setRecordDuration] = useState(0);
   const [isAnalyzingVoice, setIsAnalyzingVoice] = useState(false);
   const [voiceAnalysis, setVoiceAnalysis] = useState<AudioAnalyzeResponse | null>(null);
+  const [progressState, setProgressState] = useState<{ pct: number; stage: string } | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<any>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!recordedBlob) {
@@ -128,15 +136,27 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
     setVoiceAnalysis(null);
     setIsAnalyzingVoice(true);
     try {
-      const wavBlob = await convertAudioBlobToWav(source);
-      const baseName = labelName.replace(/\.[^/.]+$/, '') || 'audio_clip';
-      const wavFile = new File([wavBlob], `${baseName}.wav`, { type: 'audio/wav' });
-      const formData = new FormData();
-      formData.append('file', wavFile);
-      const result = await api.analyzeAudioFile(formData);
+      // Fast-path: extract 30-d acoustic vectors locally in Web Worker (<50ms) and post only ~2 KB JSON
+      const localAnalysis = await analyzeAudioInBrowser(source);
+      const result = await api.matchClientVoiceprints({
+        segments: localAnalysis.segments,
+        clusters: localAnalysis.clusters,
+      });
       setVoiceAnalysis(result);
-    } catch (err: any) {
-      setError(err?.message || 'Could not analyze audio file.');
+    } catch {
+      // Fallback: server WAV analyzer if browser cannot decode codec natively
+      try {
+        const { convertAudioBlobToWav } = await import('../utils/audioWav');
+        const wavBlob = await convertAudioBlobToWav(source);
+        const baseName = labelName.replace(/\.[^/.]+$/, '') || 'audio_clip';
+        const wavFile = new File([wavBlob], `${baseName}.wav`, { type: 'audio/wav' });
+        const formData = new FormData();
+        formData.append('file', wavFile);
+        const result = await api.analyzeAudioFile(formData);
+        setVoiceAnalysis(result);
+      } catch (err: any) {
+        setError(err?.message || 'Could not analyze audio file.');
+      }
     } finally {
       setIsAnalyzingVoice(false);
     }
@@ -145,6 +165,7 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
   const handleDownloadRecordedWav = async () => {
     if (!recordedBlob) return;
     try {
+      const { convertAudioBlobToWav } = await import('../utils/audioWav');
       const wavBlob = await convertAudioBlobToWav(recordedBlob);
       downloadAudioBlob(wavBlob, title || 'syncstate_recording');
     } catch {
@@ -152,9 +173,132 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
     }
   };
 
+  const processAudioBlobAndSubmit = async (source: Blob, baseFilename: string, meetingTitle: string) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setProgressState({ pct: 10, stage: 'Extracting speaker voiceprints in browser...' });
+    let decodedAnalysis: Awaited<ReturnType<typeof analyzeAudioInBrowser>> | null = null;
+    try {
+      decodedAnalysis = await analyzeAudioInBrowser(source);
+    } catch {
+      decodedAnalysis = null;
+    }
+
+    // Fast Cloud Mode
+    const caps = await api.getMeetingCapabilities().catch(() => ({
+      gemini_audio_enabled: false,
+      max_upload_mb: 25,
+      chunk_window_sec: 240,
+    }));
+
+    const durationSec = decodedAnalysis ? decodedAnalysis.samples.length / 16000 : 0;
+    const chunkWindowSec = caps.chunk_window_sec || 240;
+
+    // Long / multi-hour meetings (> 4 minutes): process in parallel 4-minute windows
+    if (decodedAnalysis && durationSec > chunkWindowSec) {
+      setProgressState({ pct: 18, stage: 'Matching workspace voiceprints...' });
+      const matched = await api.matchClientVoiceprints({
+        segments: decodedAnalysis.segments,
+        clusters: decodedAnalysis.clusters,
+      });
+
+      const chunks = sliceSamplesToWavChunks(decodedAnalysis.samples, chunkWindowSec);
+      const total = chunks.length;
+      const chunkResults: Array<{ index: number; turns: any[] }> = [];
+      let nextIdx = 0;
+      let completed = 0;
+      const concurrency = Math.min(3, total);
+
+      const hintsJson = JSON.stringify(matched.segments || []);
+      const workerRun = async () => {
+        while (nextIdx < total) {
+          if (controller.signal.aborted) throw new Error('Upload cancelled.');
+          const myIdx = nextIdx++;
+          const ch = chunks[myIdx];
+          const fd = new FormData();
+          fd.append('file', new File([ch.wavBlob], `chunk_${ch.index}.wav`, { type: 'audio/wav' }));
+          fd.append('offset_sec', String(ch.offsetSec));
+          fd.append('speaker_hints_json', hintsJson);
+          const resChunk = await api.transcribeAudioChunk(fd);
+          chunkResults.push({ index: ch.index, turns: resChunk.turns || [] });
+          completed += 1;
+          const pct = Math.min(88, 22 + Math.round((completed / total) * 66));
+          setProgressState({
+            pct,
+            stage: `Transcribing window ${completed} of ${total} in parallel...`,
+          });
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => workerRun()));
+      chunkResults.sort((a, b) => a.index - b.index);
+      const allTurns = chunkResults.flatMap((c) => c.turns).map((t, idx) => ({
+        ...t,
+        turn_index: idx,
+      }));
+      if (!allTurns.length) {
+        throw new Error('Could not transcribe any speech turns from this recording.');
+      }
+
+      setProgressState({ pct: 92, stage: 'Extracting decisions, actions & conflict audit...' });
+      const res = await api.ingestMeeting({
+        meeting_title: meetingTitle,
+        date,
+        turns: allTurns,
+        speaker_clusters: decodedAnalysis.clusters,
+      });
+      onIngestSuccess(res.meeting_id);
+      onClose();
+      return;
+    }
+
+    // Short / normal meetings (<= 4 min): keep original compressed file when Gemini Audio is enabled
+    // instead of inflating a 1.5 MB .mp3 into a 7 MB .wav!
+    let uploadFile: File;
+    const isCompressedSource =
+      source instanceof File &&
+      ['.mp3', '.m4a', '.webm', '.ogg'].some((ext) => source.name.toLowerCase().endsWith(ext));
+
+    if (isCompressedSource && caps.gemini_audio_enabled && source.size <= 18 * 1024 * 1024) {
+      uploadFile = source as File;
+    } else if (decodedAnalysis) {
+      const wavBlob = encodeWavBlob(decodedAnalysis.samples, 16000);
+      uploadFile = new File([wavBlob], `${baseFilename}.wav`, { type: 'audio/wav' });
+    } else if (source instanceof File) {
+      uploadFile = source;
+    } else {
+      uploadFile = new File([source], `${baseFilename}.webm`, { type: 'audio/webm' });
+    }
+
+    const formData = new FormData();
+    formData.append('file', uploadFile);
+    formData.append('meeting_title', meetingTitle);
+    formData.append('date', date);
+    if (decodedAnalysis) {
+      formData.append(
+        'client_acoustic_json',
+        JSON.stringify({
+          segments: decodedAnalysis.segments,
+          clusters: decodedAnalysis.clusters,
+        })
+      );
+    }
+
+    const res = await api.uploadMeetingAndPoll(
+      formData,
+      (pct, stage) => setProgressState({ pct, stage }),
+      controller.signal
+    );
+    onIngestSuccess(res.meeting_id);
+    onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setProgressState(null);
 
     const meetingTitle = title || (selectedFile ? selectedFile.name : 'Untitled Sync');
 
@@ -165,7 +309,6 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
         const isTextBased = fname.endsWith('.vtt') || fname.endsWith('.srt') || fname.endsWith('.txt') || fname.endsWith('.json');
 
         if (isTextBased) {
-          // Read file text directly in browser - zero multipart server dependency needed!
           const textContent = await selectedFile.text();
           const res = await api.ingestMeeting({
             meeting_title: meetingTitle,
@@ -177,42 +320,10 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
           return;
         }
 
-        // Normalize audio files (.mp3, .webm, .m4a, .ogg, .wav) to 16kHz mono WAV in browser for acoustic speaker ID
-        let uploadFile: File = selectedFile;
-        try {
-          const wavBlob = await convertAudioBlobToWav(selectedFile);
-          if (wavBlob.type === 'audio/wav') {
-            const baseName = selectedFile.name.replace(/\.[^/.]+$/, '');
-            uploadFile = new File([wavBlob], `${baseName}.wav`, { type: 'audio/wav' });
-          }
-        } catch {
-          // Fall back to original uploaded audio file if browser cannot decode codec
-        }
-
-        const formData = new FormData();
-        formData.append('file', uploadFile);
-        formData.append('meeting_title', meetingTitle);
-        formData.append('date', date);
-
-        const res = await api.uploadMeeting(formData);
-        onIngestSuccess(res.meeting_id);
-        onClose();
+        const baseName = selectedFile.name.replace(/\.[^/.]+$/, '') || 'meeting_audio';
+        await processAudioBlobAndSubmit(selectedFile, baseName, meetingTitle);
       } else if (activeTab === 'mic' && recordedBlob) {
-        const formData = new FormData();
-        let file: File;
-        try {
-          const wavBlob = await convertAudioBlobToWav(recordedBlob);
-          file = new File([wavBlob], 'mic_recording.wav', { type: 'audio/wav' });
-        } catch {
-          file = new File([recordedBlob], 'mic_recording.webm', { type: 'audio/webm' });
-        }
-        formData.append('file', file);
-        formData.append('meeting_title', meetingTitle || 'Live Standup Sync');
-        formData.append('date', date);
-
-        const res = await api.uploadMeeting(formData);
-        onIngestSuccess(res.meeting_id);
-        onClose();
+        await processAudioBlobAndSubmit(recordedBlob, 'mic_recording', meetingTitle || 'Live Standup Sync');
       } else if (activeTab === 'text') {
         if (!rawText.trim()) {
           setError('Please paste meeting dialogue or load the sample.');
@@ -555,6 +666,22 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
                   className="w-full bg-[#0d0e10] border border-white/[0.08] rounded-[6px] p-3 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 outline-none focus:border-white/[0.2] resize-y leading-relaxed"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Async Pipeline Progress Bar */}
+          {isLoading && progressState && (
+            <div className="p-3 rounded-[6px] bg-[#0F0F12] border border-white/[0.1] space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-zinc-200">{progressState.stage}</span>
+                <span className="text-emerald-400 tabular-nums">{progressState.pct}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className="h-full bg-emerald-400 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(5, progressState.pct))}%` }}
                 />
               </div>
             </div>

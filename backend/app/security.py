@@ -82,10 +82,17 @@ def require_authenticated_user(authorization: Optional[str] = Header(None)) -> s
 
 
 def check_rate_limit(key: str, max_requests: int = 20, window_seconds: int = 60) -> None:
-    """Enforce sliding-window rate limit; raises 429 when exceeded."""
+    """Enforce sliding-window rate limit with bounded bucket cleanup; raises 429 when exceeded."""
     now = time.time()
-    bucket = _RATE_LIMIT_BUCKETS[key]
     cutoff = now - window_seconds
+
+    # Periodically prune stale buckets so long-running processes stay memory-bounded
+    if len(_RATE_LIMIT_BUCKETS) > 1024:
+        stale_keys = [k for k, q in _RATE_LIMIT_BUCKETS.items() if not q or q[-1] < cutoff]
+        for sk in stale_keys:
+            _RATE_LIMIT_BUCKETS.pop(sk, None)
+
+    bucket = _RATE_LIMIT_BUCKETS[key]
     while bucket and bucket[0] < cutoff:
         bucket.popleft()
     if len(bucket) >= max_requests:

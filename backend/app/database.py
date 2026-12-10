@@ -14,8 +14,11 @@ class Database:
         self.init_schema()
 
     def get_connection(self):
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _hash_password(self, password: str, salt: Optional[str] = None) -> tuple[str, str]:
@@ -216,6 +219,27 @@ class Database:
             )
             """)
 
+            # 12. Async Audio Ingest & Audit Jobs
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS ingest_jobs (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                progress_pct INTEGER NOT NULL DEFAULT 0,
+                stage TEXT NOT NULL DEFAULT 'Queued',
+                meeting_id TEXT,
+                error TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
+
+            # Column migrations for workspaces biometric policy
+            cursor.execute("PRAGMA table_info(workspaces)")
+            ws_cols = [row["name"] for row in cursor.fetchall()]
+            if ws_cols and "voiceprints_enabled" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN voiceprints_enabled INTEGER DEFAULT 1")
+
             # Column migrations for existing tables if workspace_id column doesn't exist
             tables = ['meetings', 'decisions', 'action_items', 'conflicts', 'action_history']
             for tbl in tables:
@@ -393,7 +417,7 @@ class Database:
     def reset_workspace_data(self, workspace_id: str) -> None:
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "meetings"):
+            for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "ingest_jobs", "meetings"):
                 cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (workspace_id,))
             conn.commit()
 
@@ -403,7 +427,7 @@ class Database:
             cursor.execute("SELECT id FROM workspaces WHERE owner_id = ?", (user_id,))
             owned_ws_ids = [r["id"] for r in cursor.fetchall()]
             for ws_id in owned_ws_ids:
-                for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "meetings"):
+                for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "ingest_jobs", "meetings"):
                     cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspaces WHERE id = ?", (ws_id,))
@@ -1269,5 +1293,70 @@ class Database:
 
             conn.commit()
             return cluster_info
+
+    # --- Workspace Biometric Policy & Async Ingest Jobs ---
+    def get_workspace_biometric_policy(self, workspace_id: str) -> bool:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT voiceprints_enabled FROM workspaces WHERE id = ?", (workspace_id,))
+            row = cursor.fetchone()
+            if not row or row["voiceprints_enabled"] is None:
+                return True
+            return bool(row["voiceprints_enabled"])
+
+    def set_workspace_biometric_policy(self, workspace_id: str, enabled: bool, purge_existing: bool = False) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE workspaces SET voiceprints_enabled = ? WHERE id = ?",
+                (1 if enabled else 0, workspace_id),
+            )
+            if not enabled and purge_existing:
+                cursor.execute("DELETE FROM speaker_profile_sources WHERE workspace_id = ?", (workspace_id,))
+                cursor.execute("DELETE FROM speaker_profiles WHERE workspace_id = ?", (workspace_id,))
+            conn.commit()
+
+    def create_ingest_job(self, job_id: str, workspace_id: str, stage: str = "Queued for audio processing") -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO ingest_jobs (id, workspace_id, status, progress_pct, stage)
+                VALUES (?, ?, 'queued', 5, ?)
+                """,
+                (job_id, workspace_id, stage),
+            )
+            conn.commit()
+
+    def update_ingest_job(
+        self,
+        job_id: str,
+        status: str,
+        progress_pct: int,
+        stage: str,
+        meeting_id: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE ingest_jobs
+                SET status = ?, progress_pct = ?, stage = ?, meeting_id = COALESCE(?, meeting_id), error = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (status, progress_pct, stage, meeting_id, error, job_id),
+            )
+            conn.commit()
+
+    def get_ingest_job(self, job_id: str, workspace_id: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, workspace_id, status, progress_pct, stage, meeting_id, error FROM ingest_jobs WHERE id = ? AND workspace_id = ?",
+                (job_id, workspace_id),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
 db = Database()

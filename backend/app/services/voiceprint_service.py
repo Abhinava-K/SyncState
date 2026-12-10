@@ -708,5 +708,84 @@ class VoiceprintService:
                 ex["total_duration_sec"] += dur
         return cluster_map
 
+    def match_client_clusters(
+        self,
+        segments: List[Dict[str, Any]],
+        clusters: Dict[str, Dict[str, Any]],
+        known_profiles: List[Dict[str, Any]],
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, str]]:
+        """
+        Match browser-extracted 30-d voiceprint clusters against saved workspace profiles
+        in <1ms without transmitting raw audio bytes to the server.
+        Returns (updated_segments, updated_clusters, label_remap).
+        """
+        parsed_profiles: List[Tuple[str, List[float]]] = []
+        for p in known_profiles:
+            emb = p.get("embedding")
+            if isinstance(emb, list) and len(emb) == EMBEDDING_DIM:
+                parsed_profiles.append((p["name"], normalize_vector(emb)))
+
+        remap: Dict[str, str] = {}
+        updated_clusters: Dict[str, Dict[str, Any]] = {}
+
+        for label, cinfo in clusters.items():
+            emb = cinfo.get("embedding") or []
+            norm_emb = normalize_vector(emb) if len(emb) == EMBEDDING_DIM else emb
+            best_pname: Optional[str] = None
+            best_sim = 0.0
+            second_sim = 0.0
+            for pname, pemb in parsed_profiles:
+                sim = cosine_similarity(norm_emb, pemb)
+                if sim > best_sim:
+                    second_sim = best_sim
+                    best_sim = sim
+                    best_pname = pname
+                elif sim > second_sim:
+                    second_sim = sim
+
+            margin_ok = len(parsed_profiles) < 2 or (best_sim - second_sim) >= 0.03
+            if best_pname and best_sim >= self.PROFILE_MATCH_THRESHOLD and margin_ok:
+                remap[label] = best_pname
+                target_label = best_pname
+                matched_profile = best_pname
+                conf = round(best_sim, 3)
+            else:
+                target_label = label
+                matched_profile = None
+                conf = round(float(cinfo.get("confidence") or 1.0), 3)
+
+            if target_label in updated_clusters:
+                ex = updated_clusters[target_label]
+                dur_ex = max(1.0, float(ex.get("total_duration_sec") or 1.0))
+                dur_new = max(1.0, float(cinfo.get("total_duration_sec") or 1.0))
+                ex["embedding"] = merge_embeddings(ex["embedding"], dur_ex, norm_emb, dur_new)
+                ex["sample_count"] += int(cinfo.get("sample_count") or 1)
+                ex["total_duration_sec"] += float(cinfo.get("total_duration_sec") or 0.0)
+                ex["confidence"] = max(float(ex.get("confidence") or 0.0), conf)
+            else:
+                updated_clusters[target_label] = {
+                    "speaker_label": target_label,
+                    "embedding": norm_emb,
+                    "sample_count": int(cinfo.get("sample_count") or 1),
+                    "total_duration_sec": round(float(cinfo.get("total_duration_sec") or 0.0), 1),
+                    "matched_profile_name": matched_profile,
+                    "confidence": conf,
+                }
+
+        updated_segments: List[Dict[str, Any]] = []
+        for seg in segments:
+            orig_spk = str(seg.get("speaker") or "Speaker 1")
+            mapped_spk = remap.get(orig_spk, orig_spk)
+            matched_p = remap.get(orig_spk) or seg.get("matched_profile")
+            updated_segments.append({
+                "start_sec": round(float(seg.get("start_sec") or 0.0), 2),
+                "end_sec": round(float(seg.get("end_sec") or 0.0), 2),
+                "speaker": mapped_spk,
+                "confidence": round(float(updated_clusters.get(mapped_spk, {}).get("confidence") or seg.get("confidence") or 1.0), 3),
+                "matched_profile": matched_p,
+            })
+
+        return updated_segments, updated_clusters, remap
+
 
 voiceprint_service = VoiceprintService()

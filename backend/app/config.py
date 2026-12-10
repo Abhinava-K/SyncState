@@ -43,8 +43,17 @@ class Settings(BaseConfig):
         "http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,https://syncstate-frontend.onrender.com"
     )
 
-    # Storage
+    # Storage & Scaling Configuration
     DATABASE_PATH: str = os.getenv("DATABASE_PATH", "syncstate.db")
+    PERSISTENT_DATA_DIR: Optional[str] = os.getenv("PERSISTENT_DATA_DIR", None)
+    DATABASE_URL: Optional[str] = os.getenv("DATABASE_URL", None)
+    REDIS_URL: Optional[str] = os.getenv("REDIS_URL", None)
+
+def _resolve_db_path(configured_path: str, persistent_dir: Optional[str]) -> str:
+    if persistent_dir and configured_path == "syncstate.db":
+        os.makedirs(persistent_dir, exist_ok=True)
+        return os.path.join(persistent_dir, "syncstate.db")
+    return configured_path
 
 def _load_or_create_auth_secret(db_path: str) -> str:
     env_secret = os.getenv("AUTH_SECRET")
@@ -66,4 +75,5 @@ def _load_or_create_auth_secret(db_path: str) -> str:
         return secrets.token_hex(32)
 
 settings = Settings()
+settings.DATABASE_PATH = _resolve_db_path(settings.DATABASE_PATH, settings.PERSISTENT_DATA_DIR)
 settings.AUTH_SECRET = _load_or_create_auth_secret(settings.DATABASE_PATH)

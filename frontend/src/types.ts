@@ -218,5 +218,17 @@ export interface AudioAnalyzeResponse {
   segments: AudioAnalyzeSegment[];
   speakers: AudioAnalyzeSpeakerSummary[];
   enrolled_profiles_count: number;
+  voiceprints_enabled?: boolean;
+}
+
+export interface IngestJobStatus {
+  job_id: string;
+  workspace_id: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  progress_pct: number;
+  stage: string;
+  meeting_id?: string | null;
+  error?: string | null;
+  result?: MeetingIngestResponse | null;
 }
 

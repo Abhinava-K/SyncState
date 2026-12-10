@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DiarizedTurn, MeetingIngestResponse, MeetingSpeakerInfo, EnrolledSpeakerProfile } from '../types';
 import { api } from '../api';
-import { Edit2, Check, X, Trash2, Mic } from 'lucide-react';
+import { Edit2, Check, X, Trash2, Mic, Shield } from 'lucide-react';
 
 interface Props {
   meetingId?: string | null;
@@ -76,14 +76,36 @@ export const TranscriptViewer: React.FC<Props> = ({
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [showProfiles, setShowProfiles] = useState(false);
+  const [voiceprintsEnabled, setVoiceprintsEnabled] = useState(true);
 
   const loadSpeakers = async (id: string, currentTurns: DiarizedTurn[]) => {
     try {
-      const res = await api.getMeetingSpeakers(id);
+      const [res, policy] = await Promise.all([
+        api.getMeetingSpeakers(id),
+        api.getBiometricPolicy().catch(() => ({ voiceprints_enabled: true })),
+      ]);
       setSpeakers(res.speakers.length > 0 ? res.speakers : deriveSpeakersFromTurns(currentTurns));
       setEnrolledProfiles(res.enrolled_profiles);
+      setVoiceprintsEnabled(policy.voiceprints_enabled);
     } catch {
       setSpeakers(deriveSpeakersFromTurns(currentTurns));
+    }
+  };
+
+  const handleToggleBiometricPolicy = async () => {
+    const next = !voiceprintsEnabled;
+    try {
+      await api.updateBiometricPolicy({
+        voiceprints_enabled: next,
+        purge_existing: !next,
+      });
+      setVoiceprintsEnabled(next);
+      if (!next) {
+        setEnrolledProfiles([]);
+      }
+      if (meetingId) await loadSpeakers(meetingId, turns);
+    } catch {
+      // ignore
     }
   };
 
@@ -113,7 +135,7 @@ export const TranscriptViewer: React.FC<Props> = ({
   const startEditing = (spk: MeetingSpeakerInfo) => {
     setEditingSpeaker(spk);
     setNewName(spk.speaker_label.startsWith('Speaker ') ? '' : spk.speaker_label);
-    setSaveVoiceprint(spk.has_voiceprint_cluster);
+    setSaveVoiceprint(spk.has_voiceprint_cluster && voiceprintsEnabled);
     setConsentAccepted(false);
     setRenameError(null);
   };
@@ -126,7 +148,7 @@ export const TranscriptViewer: React.FC<Props> = ({
       setRenameError('Enter a speaker name.');
       return;
     }
-    const wantsEnroll = editingSpeaker.has_voiceprint_cluster && saveVoiceprint;
+    const wantsEnroll = editingSpeaker.has_voiceprint_cluster && voiceprintsEnabled && saveVoiceprint;
     if (wantsEnroll && !consentAccepted) {
       setRenameError('Confirm biometric voiceprint consent to save this voice for future meetings.');
       return;
@@ -174,39 +196,60 @@ export const TranscriptViewer: React.FC<Props> = ({
             {turns.length} turns
           </span>
         </div>
-        {enrolledProfiles.length > 0 && (
+        {(enrolledProfiles.length > 0 || !voiceprintsEnabled || speakers.some((s) => s.has_voiceprint_cluster)) && (
           <button
             type="button"
             onClick={() => setShowProfiles((v) => !v)}
             className="text-[11px] font-mono text-zinc-400 hover:text-zinc-200 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] px-2 py-1 rounded-[5px] flex items-center gap-1.5 transition"
           >
-            <Mic className="w-3 h-3 text-emerald-400" />
-            <span>Voiceprints ({enrolledProfiles.length})</span>
+            <Mic className={`w-3 h-3 ${voiceprintsEnabled ? 'text-emerald-400' : 'text-zinc-500'}`} />
+            <span>
+              {voiceprintsEnabled ? `Voiceprints (${enrolledProfiles.length})` : 'Voiceprints Off'}
+            </span>
           </button>
         )}
       </div>
 
-      {/* Saved Workspace Voiceprints Manager */}
-      {showProfiles && enrolledProfiles.length > 0 && (
-        <div className="px-6 py-2.5 border-b border-white/[0.07] bg-[#0F0F12] flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-mono text-zinc-500 mr-1">Saved voices:</span>
-          {enrolledProfiles.map((p) => (
-            <span
-              key={p.id}
-              className="inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-200 bg-white/[0.04] border border-white/[0.08] px-2 py-0.5 rounded-[4px]"
-            >
-              <span>{p.name}</span>
-              <span className="text-zinc-500 tabular-nums">{p.total_duration_sec}s</span>
-              <button
-                type="button"
-                onClick={() => handleDeleteProfile(p.id)}
-                title={`Delete ${p.name} voiceprint`}
-                className="text-zinc-500 hover:text-rose-400 transition"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
+      {/* Saved Workspace Voiceprints & Biometric Policy Manager */}
+      {showProfiles && (
+        <div className="px-6 py-2.5 border-b border-white/[0.07] bg-[#0F0F12] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-mono text-zinc-500 mr-1">Saved voices:</span>
+            {enrolledProfiles.length === 0 ? (
+              <span className="text-[11px] text-zinc-500">None saved in workspace</span>
+            ) : (
+              enrolledProfiles.map((p) => (
+                <span
+                  key={p.id}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-200 bg-white/[0.04] border border-white/[0.08] px-2 py-0.5 rounded-[4px]"
+                >
+                  <span>{p.name}</span>
+                  <span className="text-zinc-500 tabular-nums">{p.total_duration_sec}s</span>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteProfile(p.id)}
+                    title={`Delete ${p.name} voiceprint`}
+                    className="text-zinc-500 hover:text-rose-400 transition"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </span>
+              ))
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleToggleBiometricPolicy}
+            className={`text-[11px] font-mono px-2 py-0.5 rounded-[4px] border flex items-center gap-1 transition ${
+              voiceprintsEnabled
+                ? 'border-white/[0.1] text-zinc-300 hover:border-rose-500/40 hover:text-rose-300'
+                : 'border-emerald-500/30 text-emerald-300 bg-emerald-500/10'
+            }`}
+            title="Enable or disable workspace biometric voiceprint storage"
+          >
+            <Shield className="w-3 h-3" />
+            <span>{voiceprintsEnabled ? 'Disable Biometrics & Purge' : 'Enable Biometrics'}</span>
+          </button>
         </div>
       )}
 
@@ -279,7 +322,7 @@ export const TranscriptViewer: React.FC<Props> = ({
                 </button>
               </div>
 
-              {editingSpeaker.has_voiceprint_cluster && (
+              {editingSpeaker.has_voiceprint_cluster && voiceprintsEnabled && (
                 <div className="space-y-1.5 pt-1 border-t border-white/[0.06]">
                   <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
                     <input
