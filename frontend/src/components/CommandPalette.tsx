@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MeetingSummaryItem } from '../types';
-import { Search, Folder, Plus, Mic, Database, GitBranch, BarChart2, Settings, Trash2, FileText } from 'lucide-react';
+import { Search, Folder, Plus, Mic, Database, GitBranch, BarChart2, Settings, Trash2, FileText, Users } from 'lucide-react';
 
 interface Props {
   isOpen: boolean;
@@ -11,6 +11,7 @@ interface Props {
   onOpenLiveListener: () => void;
   onOpenLedger: () => void;
   onOpenLineage: () => void;
+  onOpenPeople?: () => void;
   onOpenDigest: () => void;
   onOpenSettings: () => void;
   onOpenFullTranscript?: () => void;
@@ -26,6 +27,7 @@ export const CommandPalette: React.FC<Props> = ({
   onOpenLiveListener,
   onOpenLedger,
   onOpenLineage,
+  onOpenPeople,
   onOpenDigest,
   onOpenSettings,
   onOpenFullTranscript,
@@ -106,6 +108,16 @@ export const CommandPalette: React.FC<Props> = ({
       action: () => {
         onClose();
         onOpenLineage();
+      },
+    },
+    {
+      id: 'people',
+      label: 'People, Roles & Ownership',
+      shortcut: '',
+      icon: Users,
+      action: () => {
+        onClose();
+        if (onOpenPeople) onOpenPeople();
       },
     },
     {

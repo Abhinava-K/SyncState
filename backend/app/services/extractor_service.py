@@ -7,7 +7,16 @@ import base64
 from typing import List, Dict, Any, Tuple, Optional
 import httpx
 from app.config import settings
-from app.schemas.payloads import DiarizedTurn, ExtractedDecision, ExtractedActionItem, ActionLifecycleUpdate, DecisionStatus
+from app.schemas.payloads import (
+    DiarizedTurn,
+    ExtractedDecision,
+    ExtractedActionItem,
+    ActionLifecycleUpdate,
+    DecisionStatus,
+    OpenDecision,
+    MeetingBrief,
+    ConflictRecord,
+)
 
 class ExtractorService:
     def __init__(self):
@@ -250,13 +259,15 @@ class ExtractorService:
         audio_bytes: bytes,
         mime_type: str = "audio/wav",
         speaker_hints: Optional[List[Dict[str, Any]]] = None,
+        api_key_override: Optional[str] = None,
     ) -> List[DiarizedTurn]:
         """
         Transcribes raw audio recording directly using Gemini Multimodal Audio API.
         Performs automatic speaker diarization and timestamping, optionally guided
         by acoustic voiceprint segment hints.
         """
-        if not self.api_key:
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if not effective_key:
             raise ValueError("GEMINI_API_KEY is required for real-time audio transcription.")
 
         b64_audio = base64.b64encode(audio_bytes).decode('utf-8')
@@ -292,7 +303,7 @@ Example:
 Speaker 1 (00:47): And then we can take a look at the products we're offering. So Maya, over to you.
 Speaker 2 (00:53): Thanks, Marcus. Well, I've prepared some handouts.
 """
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={self.api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={effective_key}"
         payload = {
             "contents": [{
                 "parts": [
@@ -313,11 +324,18 @@ Speaker 2 (00:53): Thanks, Marcus. Well, I've prepared some handouts.
     async def extract_items(
         self,
         turns: List[DiarizedTurn],
-        meeting_id: str
+        meeting_id: str,
+        allow_llm: bool = True,
+        api_key_override: Optional[str] = None,
     ) -> Tuple[List[ExtractedDecision], List[ExtractedActionItem], List[ActionLifecycleUpdate]]:
-        if self.api_key:
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if allow_llm and effective_key:
             try:
-                decisions, actions, updates = await self._call_gemini_extractor(turns, meeting_id)
+                decisions, actions, updates = await self._call_gemini_extractor(
+                    turns,
+                    meeting_id,
+                    api_key_override=effective_key,
+                )
                 if decisions or actions or updates:
                     return decisions, actions, updates
             except Exception:
@@ -339,7 +357,7 @@ Speaker 2 (00:53): Thanks, Marcus. Well, I've prepared some handouts.
         modification_pattern = r'\b(?:modified\s+the\s+scope|redefined\s+schema|updated\s+the\s+scope|scope\s+expanded|changed\s+requirements|modified\s+to\s+support)\b'
 
         decision_patterns = [
-            (r'\b(?:we chose|we decided|let\'s agree|agreed on|we are adopting|we will use|will use|decision is|standardize on|consensus is|agreed to|we will(?:\s+have\s+to)?\s+start|we need to(?:\s+understand|\s+review|\s+hire|\s+address)?|hiring an external)\b\s*(.+)', "Operations & Strategy"),
+            (r'\b(?:we chose|we decided|let\'s agree|agreed on|we are adopting|we will use|will use|decision is|standardize on|consensus is|agreed to|we will(?:\s+have\s+to)?\s+start|we need to(?:\s+understand|\s+review|\s+hire|\s+address)?|hiring an external|we should put up|let\'s try|might be good if we|we should probably|let\'s go with)\b\s*(.+)', "Operations & Strategy"),
             (r'\b(?:migrate to|drop|switch to|stick with|sticking with|introduce\s+\w+\s+as)\b\s*(.+)', "Database Architecture"),
             (r'\b(?:(?:hard\s+)?release freeze|freeze deadline|target release freeze|deadline is set for|launch date is|descope\s+.+?\bto protect\b)\b\s*(.+)', "Release Timeline"),
             (r'\b(?:policy|pricing is|no longer allow|team policy|cost[- ]saving measures|budget this year)\b\s*(.+)', "Company Policy")
@@ -359,13 +377,13 @@ Speaker 2 (00:53): Thanks, Marcus. Well, I've prepared some handouts.
         ]
 
         action_patterns = [
-            r'\b(?:i will(?:\s+also)?|i\'ll(?:\s+also)?|i can(?:\s+also)?|will handle|taking ownership of|i am taking ownership of|i am building|i\'ll finish|assigned to)\b\s*(.+)',
+            r'\b(?:i will(?:\s+also)?|i\'ll(?:\s+also)?|i can(?:\s+also)?|will handle|taking ownership of|i am taking ownership of|i am building|i\'ll finish|assigned to|i can help out with|i\'ll look for|i can talk to|i\'ll reach out to|i will follow up on|i\'ll take care of)\b\s*(.+)',
             r'\b(?:please finish|can you finish|take lead on|action item:|suggest we review)\b\s*(.+)'
         ]
 
-        action_lead_regex = r'^(?:.*?\b(?:i will(?:\s+also)?|i\'ll(?:\s+also)?|i can(?:\s+also)?|will handle|taking ownership of|i am taking ownership of|i am building|i\'ll finish|assigned to|let\'s have|please|can you|could you|i need you to|i want you to|you will(?:\s+also)?|you\'ll(?:\s+also)?|suggest we)\b\s*)'
+        action_lead_regex = r'^(?:.*?\b(?:i will(?:\s+also)?|i\'ll(?:\s+also)?|i can(?:\s+also)?|will handle|taking ownership of|i am taking ownership of|i am building|i\'ll finish|assigned to|i can help out with|i\'ll look for|i can talk to|i\'ll reach out to|i will follow up on|i\'ll take care of|let\'s have|please|can you|could you|i need you to|i want you to|you will(?:\s+also)?|you\'ll(?:\s+also)?|suggest we)\b\s*)'
         deadline_pattern = r'\b(?:by|before|until|due(?:\s+on)?|scheduled\s+for|on)\s+((?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|eod|end\s+of\s+day|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|next\s+week))\b'
-        work_action_regex = r'\b(?:build\w*|deliver\w*|implement\w*|develop\w*|create\w*|migrat\w*|integrat\w*|test\w*|deploy\w*|benchmark\w*|refactor\w*|design\w*|configure\w*|setup|write\w*|add\w*|own\w*|taking\s+ownership|take\s+ownership|run\w*|push\s+back|review\w*|look\s+for|hire\w*|hiring|prepar\w*|compar\w*|audit\w*)\b'
+        work_action_regex = r'\b(?:build\w*|deliver\w*|implement\w*|develop\w*|create\w*|migrat\w*|integrat\w*|test\w*|deploy\w*|benchmark\w*|refactor\w*|design\w*|configure\w*|setup|write\w*|add\w*|own\w*|taking\s+ownership|take\s+ownership|run\w*|push\s+back|review\w*|look\s+for|hire\w*|hiring|prepar\w*|compar\w*|audit\w*|finish\w*)\b'
 
         for turn in turns:
             text = turn.text
@@ -559,8 +577,12 @@ Speaker 2 (00:53): Thanks, Marcus. Well, I've prepared some handouts.
     async def _call_gemini_extractor(
         self,
         turns: List[DiarizedTurn],
-        meeting_id: str
+        meeting_id: str,
+        api_key_override: Optional[str] = None,
     ) -> Tuple[List[ExtractedDecision], List[ExtractedActionItem], List[ActionLifecycleUpdate]]:
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if not effective_key:
+            return [], [], []
         transcript_formatted = "\n".join([
             f"[{t.turn_index}] {t.speaker} ({t.timestamp}): {t.text}" for t in turns
         ])
@@ -622,7 +644,7 @@ Respond ONLY with valid JSON in this format:
   ]
 }}
 """
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={self.api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={effective_key}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"response_mime_type": "application/json"}
@@ -678,5 +700,291 @@ Respond ONLY with valid JSON in this format:
                 return decisions, action_items, action_updates
 
         return [], [], []
+
+    @staticmethod
+    def _infer_topic(text: str, default: str = "Operations & Strategy") -> str:
+        t_lower = (text or "").lower()
+        if any(k in t_lower for k in ("postgres", "mongo", "database", "redis", "schema", "sql")):
+            return "Database Architecture"
+        if any(k in t_lower for k in ("release", "freeze", "launch", "deadline", "milestone", "descope", "sprint")):
+            return "Release Timeline"
+        if any(k in t_lower for k in ("auth", "security", "mfa", "jwt", "oauth", "login")):
+            return "Company Policy" if "policy" in t_lower else "Auth & Security"
+        if any(k in t_lower for k in ("rest", "grpc", "graphql", "api", "endpoint", "webhook")):
+            return "API Architecture"
+        if any(k in t_lower for k in ("stripe", "payment", "checkout", "billing", "pricing")):
+            return "Payments & Billing"
+        if any(k in t_lower for k in ("budget", "cost", "hiring", "policy")):
+            return "Company Policy"
+        return default
+
+    async def extract_open_decisions(
+        self,
+        turns: List[DiarizedTurn],
+        meeting_id: str,
+        existing_decisions: List[ExtractedDecision],
+        existing_actions: List[ExtractedActionItem],
+        people_profiles: Optional[List[Dict[str, Any]]] = None,
+        allow_llm: bool = True,
+        api_key_override: Optional[str] = None,
+    ) -> List[OpenDecision]:
+        """
+        Extracts unresolved questions, open architectural trade-offs, and pending decisions
+        ('decisions to be made') from the transcript, assigning a suggested domain owner when known.
+        """
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if allow_llm and effective_key and turns:
+            try:
+                llm_items = await self._call_gemini_open_decisions(
+                    turns, meeting_id, people_profiles=people_profiles, api_key_override=effective_key
+                )
+                if llm_items is not None:
+                    return llm_items
+            except Exception:
+                pass
+
+        return self._heuristic_open_decisions(
+            turns=turns,
+            meeting_id=meeting_id,
+            existing_decisions=existing_decisions,
+            existing_actions=existing_actions,
+            people_profiles=people_profiles,
+        )
+
+    def _suggest_owner_for_topic(
+        self,
+        topic: str,
+        text: str,
+        people_profiles: Optional[List[Dict[str, Any]]],
+    ) -> Optional[str]:
+        if not people_profiles:
+            return None
+        haystack = f"{topic} {text}".lower()
+        best_name = None
+        best_score = 0
+        for p in people_profiles:
+            score = 0
+            for dom in p.get("owned_domains") or []:
+                dom_low = dom.lower()
+                if dom_low in haystack or any(tok in haystack for tok in dom_low.split() if len(tok) > 2):
+                    score += 3
+            if p.get("authority_level") == "lead":
+                score += 2
+            elif p.get("authority_level") == "owner":
+                score += 1
+            if score > best_score and score >= 3:
+                best_score = score
+                best_name = p.get("name")
+        return best_name
+
+    def _heuristic_open_decisions(
+        self,
+        turns: List[DiarizedTurn],
+        meeting_id: str,
+        existing_decisions: List[ExtractedDecision],
+        existing_actions: List[ExtractedActionItem],
+        people_profiles: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[OpenDecision]:
+        open_items: List[OpenDecision] = []
+        decided_turns = {d.turn_index for d in existing_decisions}
+        action_turns = {a.turn_index for a in existing_actions}
+
+        open_cues = re.compile(
+            r'\b(should we|do we want to|which\s+\w+\s+should|open question|we need to decide|need a decision|pending decision|haven\'t decided|undecided|not sure if|tbd|up for debate|whether to|need sign[- ]off|who owns|who should own)\b',
+            re.IGNORECASE,
+        )
+        filler_questions = re.compile(
+            r'^(?:any comments|what do you think|does anyone have|can you hear|are we good|shall we|ready to|what do you mean|how are you|can i bring you in)\b',
+            re.IGNORECASE,
+        )
+
+        for turn in turns:
+            if turn.turn_index in decided_turns or turn.turn_index in action_turns:
+                continue
+            sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', turn.text) if s.strip()]
+            for sent in sentences:
+                if filler_questions.search(sent):
+                    continue
+                is_question = sent.endswith("?") and len(sent.split()) >= 5
+                has_cue = bool(open_cues.search(sent))
+                if not (has_cue or is_question):
+                    continue
+                # Skip polite manager requests like "David, could you look into X?"
+                if re.match(r'^[A-Za-z0-9_-]+[,:\s]+(?:could|can|would)\s+you\b', sent, re.IGNORECASE):
+                    continue
+
+                topic = self._infer_topic(sent)
+                options: List[str] = []
+                m_vs = re.search(r'\b([A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)?)\s+(?:or|vs\.?|versus)\s+([A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)?)\b', sent, re.IGNORECASE)
+                if m_vs:
+                    opt1, opt2 = m_vs.group(1).strip(), m_vs.group(2).strip()
+                    if opt1.lower() not in {"we", "they", "it", "this"} and opt2.lower() not in {"not", "what"}:
+                        options = [opt1, opt2]
+
+                urgency = "high" if any(k in sent.lower() for k in ("blocker", "urgent", "freeze", "deadline", "production", "security")) else "medium"
+                suggested_owner = self._suggest_owner_for_topic(topic, sent, people_profiles)
+
+                open_items.append(OpenDecision(
+                    id=f"open_{uuid.uuid4().hex[:8]}",
+                    meeting_id=meeting_id,
+                    question=sent[0].upper() + sent[1:] if len(sent) > 1 else sent,
+                    topic=topic,
+                    options_discussed=options,
+                    raised_by=turn.speaker,
+                    suggested_owner=suggested_owner,
+                    urgency=urgency,  # type: ignore
+                    turn_index=turn.turn_index,
+                    verbatim_quote=sent,
+                    status="OPEN",
+                ))
+                break
+
+        return open_items
+
+    async def _call_gemini_open_decisions(
+        self,
+        turns: List[DiarizedTurn],
+        meeting_id: str,
+        people_profiles: Optional[List[Dict[str, Any]]] = None,
+        api_key_override: Optional[str] = None,
+    ) -> Optional[List[OpenDecision]]:
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if not effective_key:
+            return None
+        transcript_formatted = "\n".join(
+            f"[{t.turn_index}] {t.speaker} ({t.timestamp}): {t.text}" for t in turns
+        )
+        owners_block = ""
+        if people_profiles:
+            owners_block = "\nKnown team roles & domains:\n" + "\n".join(
+                f"- {p['name']} ({p.get('role', 'Contributor')}): {', '.join(p.get('owned_domains') or ['General'])}"
+                for p in people_profiles[:20]
+            )
+        prompt = f"""
+Identify ONLY unresolved decisions ("decisions to be made"), open architectural questions, or pending sign-offs from this transcript.
+Ignore rhetorical small talk and ignore items already clearly decided or assigned as action items.
+{owners_block}
+TRANSCRIPT:
+{transcript_formatted}
+
+Respond ONLY with JSON:
+{{
+  "open_decisions": [
+    {{
+      "question": "Clear question or pending decision statement",
+      "topic": "Database Architecture | API Architecture | Auth & Security | Release Timeline | Operations & Strategy",
+      "options_discussed": ["Option A", "Option B"],
+      "raised_by": "Speaker name",
+      "suggested_owner": "Name of best person to decide or null",
+      "urgency": "low" | "medium" | "high",
+      "turn_index": 0,
+      "verbatim_quote": "Exact quote"
+    }}
+  ]
+}}
+"""
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={effective_key}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"response_mime_type": "application/json"},
+        }
+        async with httpx.AsyncClient(timeout=18.0) as client:
+            res = await client.post(url, json=payload)
+            if res.status_code == 200:
+                data = res.json()
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(text)
+                return [
+                    OpenDecision(
+                        id=f"open_{uuid.uuid4().hex[:8]}",
+                        meeting_id=meeting_id,
+                        question=o["question"],
+                        topic=o.get("topic", "Operations & Strategy"),
+                        options_discussed=o.get("options_discussed") or [],
+                        raised_by=o.get("raised_by", "Team Member"),
+                        suggested_owner=o.get("suggested_owner"),
+                        urgency=o.get("urgency", "medium"),
+                        turn_index=int(o.get("turn_index", 0)),
+                        verbatim_quote=o.get("verbatim_quote", o["question"]),
+                        status="OPEN",
+                    )
+                    for o in parsed.get("open_decisions", [])
+                ]
+        return None
+
+    def build_meeting_brief(
+        self,
+        title: str,
+        date: str,
+        turns: List[DiarizedTurn],
+        decisions: List[ExtractedDecision],
+        open_decisions: List[OpenDecision],
+        action_items: List[ExtractedActionItem],
+        action_updates: List[ActionLifecycleUpdate],
+        conflicts: List[ConflictRecord],
+    ) -> MeetingBrief:
+        speakers = sorted({t.speaker.split("(")[0].strip() for t in turns if t.speaker})
+        speaker_str = ", ".join(speakers[:8]) if speakers else "Team"
+        unresolved_open = [o for o in open_decisions if o.status == "OPEN"]
+        unresolved_conflicts = [c for c in conflicts if not c.resolved]
+
+        summary_parts = [
+            f"{title} ({date}) with {speaker_str} produced {len(decisions)} institutional decision(s), "
+            f"{len(action_items)} action item(s), and {len(unresolved_open)} open decision(s) awaiting alignment."
+        ]
+        if unresolved_conflicts:
+            summary_parts.append(
+                f"Audit flagged {len(unresolved_conflicts)} cross-meeting collision(s) requiring governance resolution before dispatch."
+            )
+        elif conflicts:
+            summary_parts.append(f"All {len(conflicts)} detected collision(s) have been resolved.")
+
+        exec_summary = " ".join(summary_parts)
+
+        md: List[str] = [
+            f"# {title}",
+            f"**Date**: {date} | **Participants**: {speaker_str}",
+            "",
+            "## Executive Summary",
+            exec_summary,
+            "",
+        ]
+        if conflicts:
+            md.append("## Architectural & Policy Collisions")
+            for c in conflicts:
+                state = f"RESOLVED ({c.resolution_choice})" if c.resolved else "UNRESOLVED"
+                md.append(f"- **[{c.conflict_type.value}] ({state})**: {c.reasoning}")
+            md.append("")
+        if open_decisions:
+            md.append("## Decisions to Be Made (Open)")
+            for o in open_decisions:
+                owner_tag = f" — Suggested owner: **{o.suggested_owner}**" if o.suggested_owner else ""
+                opts = f" (Options: {', '.join(o.options_discussed)})" if o.options_discussed else ""
+                md.append(f"- [{o.status}] **{o.question}**{opts} — *{o.topic}*{owner_tag}")
+            md.append("")
+        if decisions:
+            md.append("## Institutional Decisions")
+            for d in decisions:
+                md.append(f"- **[{d.topic}]** {d.statement} *(by {d.speaker})*")
+            md.append("")
+        if action_items:
+            md.append("## Action Commitments")
+            for a in action_items:
+                md.append(f"- **{a.assignee}**: {a.task} *(Due: {a.deadline or 'TBD'} · Priority: {a.priority})*")
+            md.append("")
+        if action_updates:
+            md.append("## Deliverable Lifecycle Updates")
+            for u in action_updates:
+                md.append(f"- **[{u.update_type}]** {u.task} — {u.details}")
+            md.append("")
+
+        return MeetingBrief(
+            executive_summary=exec_summary,
+            ratified_decisions_count=len(decisions),
+            open_decisions_count=len(unresolved_open),
+            action_items_count=len(action_items),
+            conflicts_count=len(conflicts),
+            markdown_notes="\n".join(md).strip(),
+        )
 
 extractor_service = ExtractorService()

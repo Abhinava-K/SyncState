@@ -2,6 +2,7 @@ from pydantic import BaseModel, Field
 from typing import List, Optional, Literal, Dict
 from enum import Enum
 from datetime import datetime
+import uuid
 
 class DecisionStatus(str, Enum):
     ACTIVE = "ACTIVE"
@@ -102,11 +103,75 @@ class ConflictRecord(BaseModel):
     historical_statement: str
     historical_quote: str
     candidate_quote: str
+    candidate_statement: Optional[str] = None
+    owner_note: Optional[str] = None
     conflict_type: ConflictType
     reasoning: str
     confidence: float = Field(ge=0.0, le=1.0)
     resolved: bool = False
     resolution_choice: Optional[Literal["OVERRIDE_PAST", "EDIT_NEW", "DISMISS"]] = None
+
+
+class OpenDecision(BaseModel):
+    id: str
+    workspace_id: Optional[str] = "ws_default"
+    meeting_id: Optional[str] = None
+    question: str
+    topic: str = "Operations & Strategy"
+    options_discussed: List[str] = []
+    raised_by: str
+    suggested_owner: Optional[str] = None
+    urgency: Literal["low", "medium", "high"] = "medium"
+    turn_index: int = 0
+    verbatim_quote: str = ""
+    status: Literal["OPEN", "RESOLVED", "DEFERRED"] = "OPEN"
+    resolved_decision_id: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class OpenDecisionResolveRequest(BaseModel):
+    action: Literal["RESOLVE", "DEFER"] = "RESOLVE"
+    decision_statement: Optional[str] = None
+    decider: Optional[str] = None
+    topic: Optional[str] = None
+
+
+class MeetingBrief(BaseModel):
+    executive_summary: str
+    ratified_decisions_count: int = 0
+    open_decisions_count: int = 0
+    action_items_count: int = 0
+    conflicts_count: int = 0
+    markdown_notes: str
+
+
+class PersonProfile(BaseModel):
+    id: str
+    workspace_id: str = "ws_default"
+    name: str
+    role: str = "Contributor"
+    authority_level: Literal["lead", "owner", "member"] = "member"
+    owned_domains: List[str] = []
+    voiceprint_enrolled: bool = False
+    decisions_count: int = 0
+    running_tasks_count: int = 0
+    closed_tasks_count: int = 0
+    blocked_tasks_count: int = 0
+    last_seen_meeting_id: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class PersonUpsertRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    role: Optional[str] = Field(default=None, max_length=120)
+    authority_level: Optional[Literal["lead", "owner", "member"]] = None
+    owned_domains: Optional[List[str]] = None
+
+
+class PersonUpdateRequest(BaseModel):
+    role: Optional[str] = Field(default=None, max_length=120)
+    authority_level: Optional[Literal["lead", "owner", "member"]] = None
+    owned_domains: Optional[List[str]] = None
 
 class ClientAcousticSegment(BaseModel):
     start_sec: float
@@ -134,17 +199,22 @@ class MeetingIngestResponse(BaseModel):
     meeting_id: str
     meeting_title: str
     date: str
+    status: Optional[str] = "STAGED"
     turns: List[DiarizedTurn]
     decisions: List[ExtractedDecision]
+    open_decisions: List[OpenDecision] = []
     action_items: List[ExtractedActionItem]
     action_updates: List[ActionLifecycleUpdate] = []
     conflicts: List[ConflictRecord]
     has_conflicts: bool
     unresolved_conflict_count: int
+    meeting_brief: Optional[MeetingBrief] = None
 
 class ConflictResolveRequest(BaseModel):
     resolution_choice: Literal["OVERRIDE_PAST", "EDIT_NEW", "DISMISS"]
     edited_statement: Optional[str] = None
+    edited_deadline: Optional[str] = None
+    edited_assignee: Optional[str] = None
 
 class StagingCommitRequest(BaseModel):
     approved_action_ids: List[str]
@@ -209,6 +279,8 @@ class WorkspaceInfo(BaseModel):
     name: str
     slug: str
     role: str = "admin"
+    plan_tier: Literal["free", "pro", "max"] = "free"
+    entitlement_role: Literal["tier_free", "tier_pro", "tier_max"] = "tier_free"
 
 class UserInfo(BaseModel):
     id: str
@@ -246,4 +318,43 @@ class IngestJobStatusResponse(BaseModel):
     meeting_id: Optional[str] = None
     error: Optional[str] = None
     result: Optional[MeetingIngestResponse] = None
+
+class WorkspacePlanResponse(BaseModel):
+    workspace_id: str
+    plan_tier: Literal["free", "pro", "max"]
+    entitlement_role: Literal["tier_free", "tier_pro", "tier_max"]
+    display_name: str
+    price_monthly_usd: int
+    permissions: List[str] = []
+    entitlement_status: Literal["active", "expired", "invalid_signature", "free"] = "free"
+    billing_provider: Optional[str] = None
+    expires_at: Optional[str] = None
+    self_upgrade_allowed: bool = False
+    checkout_configured: bool = False
+    allow_gemini_audio: bool
+    allow_gemini_llm: bool
+    allow_live_dispatch: bool
+    allow_scheduled_digests: bool
+    max_voiceprint_profiles: int
+    voiceprints_used: int = 0
+    max_audio_minutes_per_month: int
+    audio_minutes_used_this_month: float = 0.0
+    max_single_audio_seconds: int
+    meetings_this_month: int = 0
+    digest_webhook_url: Optional[str] = None
+
+class WorkspacePlanUpdateRequest(BaseModel):
+    plan_tier: Literal["free", "pro", "max"]
+
+class CheckoutSessionRequest(BaseModel):
+    plan_tier: Literal["pro", "max"]
+
+class CheckoutVerifyRequest(BaseModel):
+    session_id: str = Field(..., min_length=8, max_length=255)
+
+class AdminEntitlementGrantRequest(BaseModel):
+    workspace_id: str = Field(..., min_length=3, max_length=120)
+    plan_tier: Literal["free", "pro", "max"]
+    expires_days: Optional[int] = Field(default=30, ge=1, le=3650)
+    reason: Optional[str] = Field(default="admin_grant", max_length=200)
 

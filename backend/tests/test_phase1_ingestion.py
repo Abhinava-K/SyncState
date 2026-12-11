@@ -64,7 +64,7 @@ Rahul: I will finish the Auth API by Thursday.
             DiarizedTurn(turn_index=0, speaker="Alex (Tech Lead)", timestamp="01:10", text="We chose PostgreSQL for our database architecture and we are standardizing on it."),
             DiarizedTurn(turn_index=1, speaker="Rahul (Backend)", timestamp="02:00", text="I will finish the Auth API by Thursday.")
         ]
-        decisions, actions = extractor_service._heuristic_extractor(turns, "meet_test_01")
+        decisions, actions, _ = extractor_service._heuristic_extractor(turns, "meet_test_01")
 
         # 1. Assert decisions
         self.assertEqual(len(decisions), 1)

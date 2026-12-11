@@ -54,13 +54,19 @@ class MemoryService:
 
         return self._normalize_vector(vec)
 
-    async def get_embedding(self, text: str) -> List[float]:
-        if not self.api_key:
+    async def get_embedding(
+        self,
+        text: str,
+        allow_llm: bool = True,
+        api_key_override: Optional[str] = None,
+    ) -> List[float]:
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if not allow_llm or not effective_key:
             return self._fallback_embedding(text)
 
         # Gemini API call if key is present
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.EMBEDDING_MODEL}:embedContent?key={self.api_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.EMBEDDING_MODEL}:embedContent?key={effective_key}"
             payload = {
                 "model": f"models/{settings.EMBEDDING_MODEL}",
                 "content": {"parts": [{"text": text}]}
@@ -85,12 +91,22 @@ class MemoryService:
         workspace_id: str = "ws_default",
         precomputed_embedding: Optional[List[float]] = None,
         past_decisions_cache: Optional[List[Dict[str, Any]]] = None,
+        allow_llm: bool = True,
+        api_key_override: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Hybrid retrieval combining topic domain matching and dense semantic vector similarity.
         """
         query_text = f"Topic: {topic}. Statement: {statement}"
-        query_vec = precomputed_embedding if precomputed_embedding else await self.get_embedding(query_text)
+        query_vec = (
+            precomputed_embedding
+            if precomputed_embedding
+            else await self.get_embedding(
+                query_text,
+                allow_llm=allow_llm,
+                api_key_override=api_key_override,
+            )
+        )
         
         past_decisions = (
             past_decisions_cache
@@ -105,7 +121,11 @@ class MemoryService:
             dec_vec = dec.get("embedding")
             if not dec_vec:
                 dec_text = f"Topic: {dec['topic']}. Statement: {dec['statement']}"
-                dec_vec = await self.get_embedding(dec_text)
+                dec_vec = await self.get_embedding(
+                    dec_text,
+                    allow_llm=allow_llm,
+                    api_key_override=api_key_override,
+                )
             
             sim = self._cosine_similarity(query_vec, dec_vec)
             

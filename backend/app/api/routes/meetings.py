@@ -1,11 +1,14 @@
 import asyncio
 import re
+import struct
 import uuid
 import json
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Header, status
-from typing import List, Dict, Any, Optional, Callable, Set
+from typing import List, Dict, Any, Optional, Callable, Set, Tuple
+from app.config import settings
 from app.database import db
+from app.plans import PlanLimits, get_plan_limits, has_plan_permission
 from app.security import extract_bearer_user_id
 from app.schemas.payloads import (
     TranscriptIngestRequest,
@@ -16,6 +19,8 @@ from app.schemas.payloads import (
     ActionLifecycleUpdate,
     ConflictRecord,
     DecisionStatus,
+    OpenDecision,
+    MeetingBrief,
     SpeakerRenameRequest,
     ClientVoiceMatchRequest,
     BiometricPolicyUpdateRequest,
@@ -37,15 +42,69 @@ def _resolve_ws_id(val: Any) -> str:
     return val if isinstance(val, str) and val.strip() else "ws_default"
 
 def _authorize_workspace(ws_id: str, authorization: Optional[str]) -> Optional[str]:
-    """Enforce signed token & workspace membership for non-default workspaces."""
+    """Enforce signed token & workspace membership; paid roles always require verified auth."""
     if ws_id == "ws_default":
-        return extract_bearer_user_id(authorization)
+        plan_info = db.get_workspace_plan_and_usage(ws_id)
+        if plan_info["plan_tier"] == "free":
+            return extract_bearer_user_id(authorization)
     user_id = extract_bearer_user_id(authorization)
     if not user_id:
         raise HTTPException(status_code=401, detail="Authentication required for this workspace.")
     if not db.user_has_workspace_access(user_id, ws_id):
         raise HTTPException(status_code=403, detail="Access denied to requested workspace.")
     return user_id
+
+
+def _resolve_workspace_execution_policy(ws_id: str) -> Tuple[PlanLimits, Dict[str, Any], Optional[str]]:
+    """Resolve signed entitlement role, limits, usage, and effective Gemini API key."""
+    plan_info = db.get_workspace_plan_and_usage(ws_id)
+    limits = get_plan_limits(plan_info["plan_tier"])
+    can_llm = limits.allow_gemini_llm and has_plan_permission(limits, "model:gemini_llm")
+    effective_key = settings.GEMINI_API_KEY if can_llm else None
+    return limits, plan_info, effective_key
+
+
+def _estimate_audio_seconds(
+    filename: str,
+    content_bytes: bytes,
+    reported_duration_sec: Optional[float] = None,
+) -> float:
+    """Deterministically bound audio duration using RIFF WAV headers or byte-rate fallback."""
+    wav_sec = 0.0
+    if filename.endswith(".wav") and len(content_bytes) >= 44 and content_bytes[:4] == b"RIFF":
+        try:
+            byte_rate = struct.unpack("<I", content_bytes[28:32])[0]
+            if byte_rate > 0:
+                wav_sec = max(0.0, (len(content_bytes) - 44) / float(byte_rate))
+        except Exception:
+            wav_sec = 0.0
+    fallback_sec = max(5.0, len(content_bytes) / 16000.0) if len(content_bytes) > 0 else 0.0
+    server_est = wav_sec if wav_sec > 0 else fallback_sec
+    rep = float(reported_duration_sec) if (reported_duration_sec is not None and reported_duration_sec > 0) else 0.0
+    return round(max(server_est, rep), 2)
+
+
+def _check_audio_quotas(limits: PlanLimits, plan_info: Dict[str, Any], est_sec: float) -> None:
+    if est_sec > limits.max_single_audio_seconds:
+        max_min = max(1, limits.max_single_audio_seconds // 60)
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"{limits.display_name} plan supports audio clips up to {max_min} min "
+                f"({est_sec / 60.0:.1f} min detected). Upgrade to Pro or Max to upload longer recordings."
+            ),
+        )
+    used_sec = float(plan_info.get("audio_seconds_used") or 0.0)
+    projected_min = (used_sec + est_sec) / 60.0
+    if projected_min > limits.max_audio_minutes_per_month:
+        used_min = float(plan_info.get("audio_minutes_used_this_month") or 0.0)
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"Monthly audio quota reached ({used_min:.1f}/{limits.max_audio_minutes_per_month} min "
+                f"on {limits.display_name} plan). Upgrade your workspace plan to continue."
+            ),
+        )
 
 def _find_matching_task(task_text: str, speaker_hint: str, candidate_tasks: List[Dict[str, Any]], current_meeting_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     import re
@@ -87,6 +146,9 @@ async def _process_turns_and_audit(
     workspace_id: str = "ws_default"
 ) -> MeetingIngestResponse:
     workspace_id = _resolve_ws_id(workspace_id)
+    limits, _, effective_key = _resolve_workspace_execution_policy(workspace_id)
+    allow_llm = limits.allow_gemini_llm and bool(effective_key)
+
     # 1. Save meeting record
     db.save_meeting(
         meeting_id=meeting_id,
@@ -97,7 +159,25 @@ async def _process_turns_and_audit(
     )
 
     # 2. Extract decisions, new action items, and lifecycle updates
-    decisions, action_items, action_updates = await extractor_service.extract_items(turns, meeting_id)
+    decisions, action_items, action_updates = await extractor_service.extract_items(
+        turns,
+        meeting_id,
+        allow_llm=allow_llm,
+        api_key_override=effective_key,
+    )
+
+    # 2b. Sync People, Roles & Domain Ownership from speakers, decisions, and action items
+    for t in turns:
+        db.upsert_person_profile(workspace_id, t.speaker, meeting_id=meeting_id)
+    for d in decisions:
+        domains = [d.topic] if d.topic else []
+        domains.extend(audit_service.infer_domains_for_text(d.statement))
+        db.upsert_person_profile(workspace_id, d.speaker, domains=domains, meeting_id=meeting_id)
+    for a in action_items:
+        domains = audit_service.infer_domains_for_text(a.task)
+        db.upsert_person_profile(workspace_id, a.assignee, domains=domains, meeting_id=meeting_id)
+
+    people_profiles = db.get_workspace_people(workspace_id)
 
     # 3. Vector embedding & Cross-meeting decision audit (parallelized cleanly)
     all_conflicts: List[ConflictRecord] = []
@@ -109,8 +189,18 @@ async def _process_turns_and_audit(
         async def _audit_one_decision(dec: ExtractedDecision):
             dec_dict = dec.model_dump()
             embed_text = f"Topic: {dec.topic}. Statement: {dec.statement}"
-            dec_vec = await memory_service.get_embedding(embed_text)
+            dec_vec = await memory_service.get_embedding(
+                embed_text,
+                allow_llm=allow_llm,
+                api_key_override=effective_key,
+            )
             dec_dict["embedding"] = dec_vec
+
+            domain_owner = db.find_domain_owner(workspace_id, f"{dec.topic} {dec.statement}")
+            speaker_clean = db.parse_speaker_identity(dec.speaker)[0].lower()
+            owner_note = None
+            if domain_owner and domain_owner["name"].lower() != speaker_clean:
+                owner_note = f"Domain owner: {domain_owner['name']} ({domain_owner['role']}) owns {dec.topic}"
 
             similar_past = await memory_service.search_similar_decisions(
                 topic=dec.topic,
@@ -121,6 +211,8 @@ async def _process_turns_and_audit(
                 workspace_id=workspace_id,
                 precomputed_embedding=dec_vec,
                 past_decisions_cache=past_decisions_cache,
+                allow_llm=allow_llm,
+                api_key_override=effective_key,
             )
             found_conflicts: List[ConflictRecord] = []
             if similar_past:
@@ -128,6 +220,9 @@ async def _process_turns_and_audit(
                     candidate_decision=dec_dict,
                     historical_matches=similar_past,
                     meeting_id=meeting_id,
+                    allow_llm=allow_llm,
+                    api_key_override=effective_key,
+                    owner_note=owner_note,
                 )
             return dec_dict, found_conflicts
 
@@ -136,15 +231,37 @@ async def _process_turns_and_audit(
             decisions_to_store.append(dec_dict)
             all_conflicts.extend(found_conflicts)
 
+        # 3b. Intra-meeting contradictions (if two decisions inside the same meeting clash)
+        intra_conflicts = await audit_service.audit_intra_meeting_decisions(
+            decisions_to_store,
+            meeting_id=meeting_id,
+            allow_llm=allow_llm,
+            api_key_override=effective_key,
+            existing_conflicts=all_conflicts,
+        )
+        all_conflicts.extend(intra_conflicts)
+
     # 4. Action Item Cross-Meeting Architectural Collisions (Dependency Deadlocks & Owner Disputes)
     past_tasks = db.get_all_active_tasks(workspace_id=workspace_id)
     candidate_action_dicts = [a.model_dump() for a in action_items]
     action_conflicts = audit_service.audit_action_conflicts(
         candidate_actions=candidate_action_dicts,
         historical_actions=past_tasks,
-        meeting_id=meeting_id
+        meeting_id=meeting_id,
+        meeting_date=date,
+        people_profiles=people_profiles,
     )
     all_conflicts.extend(action_conflicts)
+
+    # 4b. Decision vs. Active Action Item Collisions
+    if decisions_to_store and past_tasks:
+        dec_act_conflicts = audit_service.audit_decision_vs_actions(
+            candidate_decisions=decisions_to_store,
+            historical_actions=past_tasks,
+            meeting_id=meeting_id,
+            existing_conflicts=all_conflicts,
+        )
+        all_conflicts.extend(dec_act_conflicts)
 
     # 5. Process and Correlate Action Lifecycle Updates (Completions, Handoffs, Modifications)
     # Deduplicate: An utterance that created a NEW action item in this meeting must NOT produce a duplicate action_update
@@ -261,11 +378,34 @@ async def _process_turns_and_audit(
                 )
                 update.action_id = new_act_id
 
-    # 6. Save Decisions & New Actions to Database
+    # 6. Extract Open Decisions ("Decisions to Be Made") & Build Meeting Brief
+    open_decisions = await extractor_service.extract_open_decisions(
+        turns=turns,
+        meeting_id=meeting_id,
+        existing_decisions=decisions,
+        existing_actions=action_items,
+        people_profiles=people_profiles,
+        allow_llm=allow_llm,
+        api_key_override=effective_key,
+    )
+    meeting_brief = extractor_service.build_meeting_brief(
+        title=title,
+        date=date,
+        turns=turns,
+        decisions=decisions,
+        open_decisions=open_decisions,
+        action_items=action_items,
+        action_updates=action_updates,
+        conflicts=all_conflicts,
+    )
+
+    # 7. Save Decisions, Open Decisions, Actions, Conflicts & Brief to Database
     db.save_decisions(decisions_to_store, workspace_id=workspace_id)
+    db.save_open_decisions([o.model_dump() for o in open_decisions], workspace_id=workspace_id)
     db.save_action_items(candidate_action_dicts, workspace_id=workspace_id)
     if all_conflicts:
         db.save_conflicts([c.model_dump() for c in all_conflicts], workspace_id=workspace_id)
+    db.save_meeting_brief(meeting_id, meeting_brief.model_dump(), workspace_id=workspace_id)
 
     unresolved_count = sum(1 for c in all_conflicts if not c.resolved)
 
@@ -273,13 +413,16 @@ async def _process_turns_and_audit(
         meeting_id=meeting_id,
         meeting_title=title,
         date=date,
+        status="STAGED",
         turns=turns,
         decisions=decisions,
+        open_decisions=open_decisions,
         action_items=action_items,
         action_updates=action_updates,
         conflicts=all_conflicts,
         has_conflicts=len(all_conflicts) > 0,
-        unresolved_conflict_count=unresolved_count
+        unresolved_conflict_count=unresolved_count,
+        meeting_brief=meeting_brief,
     )
 
 @router.post("/ingest", response_model=MeetingIngestResponse)
@@ -319,6 +462,7 @@ async def ingest_meeting(
     res = await _process_turns_and_audit(meeting_id, payload.meeting_title, payload.date, turns, workspace_id=ws_id)
     if clusters_to_save:
         db.save_meeting_speaker_clusters(meeting_id, ws_id, clusters_to_save)
+    db.record_workspace_usage(ws_id, audio_seconds=0.0, meetings_delta=1)
     return res
 
 def _parse_ts_seconds(ts: str) -> Optional[float]:
@@ -426,19 +570,27 @@ async def _process_uploaded_file_bytes(
     fallback_text: Optional[str] = None,
     client_acoustic_json: Optional[str] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
+    reported_duration_sec: Optional[float] = None,
 ) -> MeetingIngestResponse:
     def _report(pct: int, stage: str) -> None:
         if progress_cb:
             progress_cb(pct, stage)
 
+    limits, plan_info, effective_key = _resolve_workspace_execution_policy(ws_id)
+    allow_gemini_audio = limits.allow_gemini_audio and bool(effective_key)
+
     turns: List[DiarizedTurn] = []
     acoustic_segments: List[Dict[str, Any]] = []
     acoustic_clusters: Dict[str, Dict[str, Any]] = {}
+    est_audio_sec = 0.0
     biometrics_enabled = db.get_workspace_biometric_policy(ws_id)
     known_profiles = db.get_speaker_profiles(ws_id) if biometrics_enabled else []
 
     # 1. Audio Formats (.wav, .mp3, .m4a, .webm, .ogg)
     if any(filename.endswith(ext) for ext in [".wav", ".mp3", ".m4a", ".webm", ".ogg"]):
+        est_audio_sec = _estimate_audio_seconds(filename, content_bytes, reported_duration_sec)
+        _check_audio_quotas(limits, plan_info, est_audio_sec)
+
         mime = "audio/wav"
         if filename.endswith(".mp3"): mime = "audio/mp3"
         elif filename.endswith(".webm"): mime = "audio/webm"
@@ -463,8 +615,8 @@ async def _process_uploaded_file_bytes(
             except Exception:
                 used_client_vectors = False
 
-        # Fallback: compute acoustic diarization / chunking directly from .wav if browser vectors weren't supplied
-        if filename.endswith(".wav") and (not used_client_vectors or not extractor_service.api_key):
+        # Fallback: compute acoustic diarization / chunking directly from .wav if browser vectors weren't supplied or Free tier needs chunked STT
+        if filename.endswith(".wav") and (not used_client_vectors or not allow_gemini_audio):
             try:
                 speaker_chunks, wav_clusters = voiceprint_service.build_speaker_turn_wavs(
                     content_bytes, known_profiles
@@ -477,10 +629,13 @@ async def _process_uploaded_file_bytes(
 
         _report(45, "Transcribing & separating speakers")
         used_chunked_stt = False
-        if extractor_service.api_key:
+        if allow_gemini_audio:
             try:
                 turns = await extractor_service.transcribe_audio_with_gemini(
-                    content_bytes, mime, speaker_hints=acoustic_segments or None
+                    content_bytes,
+                    mime,
+                    speaker_hints=acoustic_segments or None,
+                    api_key_override=effective_key,
                 )
             except Exception:
                 turns = []
@@ -611,6 +766,7 @@ async def _process_uploaded_file_bytes(
     result = await _process_turns_and_audit(meeting_id, meeting_title, date, turns, workspace_id=ws_id)
     if acoustic_clusters:
         db.save_meeting_speaker_clusters(meeting_id, ws_id, acoustic_clusters)
+    db.record_workspace_usage(ws_id, audio_seconds=est_audio_sec, meetings_delta=1)
     return result
 
 
@@ -621,6 +777,7 @@ async def upload_meeting_file(
     date: str = Form(...),
     fallback_text: Optional[str] = Form(None),
     client_acoustic_json: Optional[str] = Form(None),
+    audio_duration_sec: Optional[float] = Form(None),
     x_workspace_id: Optional[str] = Header("ws_default"),
     authorization: Optional[str] = Header(None),
 ):
@@ -641,6 +798,7 @@ async def upload_meeting_file(
         date=date,
         fallback_text=fallback_text,
         client_acoustic_json=client_acoustic_json,
+        reported_duration_sec=audio_duration_sec,
     )
 
 
@@ -654,6 +812,7 @@ async def _run_async_upload_job(
     date: str,
     fallback_text: Optional[str],
     client_acoustic_json: Optional[str],
+    reported_duration_sec: Optional[float] = None,
 ) -> None:
     try:
         def _progress(pct: int, stage: str) -> None:
@@ -670,6 +829,7 @@ async def _run_async_upload_job(
             fallback_text=fallback_text,
             client_acoustic_json=client_acoustic_json,
             progress_cb=_progress,
+            reported_duration_sec=reported_duration_sec,
         )
         db.update_ingest_job(job_id, "completed", 100, "Completed", meeting_id=meeting_id)
     except HTTPException as he:
@@ -685,6 +845,7 @@ async def upload_meeting_file_async(
     date: str = Form(...),
     fallback_text: Optional[str] = Form(None),
     client_acoustic_json: Optional[str] = Form(None),
+    audio_duration_sec: Optional[float] = Form(None),
     x_workspace_id: Optional[str] = Header("ws_default"),
     authorization: Optional[str] = Header(None),
 ):
@@ -694,6 +855,11 @@ async def upload_meeting_file_async(
     content_bytes = await file.read()
     if len(content_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
+
+    if any(filename.endswith(ext) for ext in [".wav", ".mp3", ".m4a", ".webm", ".ogg"]):
+        limits, plan_info, _ = _resolve_workspace_execution_policy(ws_id)
+        est_sec = _estimate_audio_seconds(filename, content_bytes, audio_duration_sec)
+        _check_audio_quotas(limits, plan_info, est_sec)
 
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     meeting_id = f"meet_{uuid.uuid4().hex[:8]}"
@@ -710,6 +876,7 @@ async def upload_meeting_file_async(
             date=date,
             fallback_text=fallback_text,
             client_acoustic_json=client_acoustic_json,
+            reported_duration_sec=audio_duration_sec,
         )
     )
     _BACKGROUND_TASKS.add(task)
@@ -757,11 +924,23 @@ async def get_ingest_job_status(
 
 
 @router.get("/capabilities")
-async def get_meeting_capabilities():
+async def get_meeting_capabilities(
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
+    limits, plan_info, effective_key = _resolve_workspace_execution_policy(ws_id)
     return {
-        "gemini_audio_enabled": bool(extractor_service.api_key),
+        "gemini_audio_enabled": bool(limits.allow_gemini_audio and effective_key),
+        "gemini_llm_enabled": bool(limits.allow_gemini_llm and effective_key),
         "max_upload_mb": int(MAX_UPLOAD_BYTES / (1024 * 1024)),
-        "chunk_window_sec": 240,
+        "chunk_window_sec": limits.chunk_window_sec,
+        "plan_tier": limits.tier,
+        "max_single_audio_seconds": limits.max_single_audio_seconds,
+        "max_audio_minutes_per_month": limits.max_audio_minutes_per_month,
+        "audio_minutes_used_this_month": float(plan_info.get("audio_minutes_used_this_month") or 0.0),
+        "max_voiceprint_profiles": limits.max_voiceprint_profiles,
     }
 
 @router.post("/transcribe-chunk")
@@ -769,6 +948,7 @@ async def transcribe_audio_chunk(
     file: UploadFile = File(...),
     offset_sec: float = Form(0.0),
     speaker_hints_json: Optional[str] = Form(None),
+    audio_duration_sec: Optional[float] = Form(None),
     x_workspace_id: Optional[str] = Header("ws_default"),
     authorization: Optional[str] = Header(None),
 ):
@@ -778,10 +958,15 @@ async def transcribe_audio_chunk(
     """
     ws_id = _resolve_ws_id(x_workspace_id)
     _authorize_workspace(ws_id, authorization)
+    limits, plan_info, effective_key = _resolve_workspace_execution_policy(ws_id)
+
     filename = (file.filename or "").lower()
     content_bytes = await file.read()
     if len(content_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Audio chunk exceeds the 25 MB limit.")
+
+    est_chunk_sec = _estimate_audio_seconds(filename, content_bytes, audio_duration_sec)
+    _check_audio_quotas(limits, plan_info, est_chunk_sec)
 
     mime = "audio/wav"
     if filename.endswith(".mp3"): mime = "audio/mp3"
@@ -808,10 +993,13 @@ async def transcribe_audio_chunk(
             local_hints = []
 
     turns: List[DiarizedTurn] = []
-    if extractor_service.api_key:
+    if limits.allow_gemini_audio and effective_key:
         try:
             turns = await extractor_service.transcribe_audio_with_gemini(
-                content_bytes, mime, speaker_hints=local_hints or None
+                content_bytes,
+                mime,
+                speaker_hints=local_hints or None,
+                api_key_override=effective_key,
             )
         except Exception:
             turns = []
@@ -846,6 +1034,7 @@ async def transcribe_audio_chunk(
             "text": t.text,
         })
 
+    db.record_workspace_usage(ws_id, audio_seconds=est_chunk_sec, meetings_delta=0)
     return {"turns": offset_turns, "offset_sec": offset_sec}
 
 @router.post("/speakers/match")
@@ -1079,9 +1268,40 @@ async def rename_meeting_speaker_endpoint(
         old_speaker=payload.old_speaker,
         new_speaker=clean_new_speaker,
     )
+    db.merge_or_rename_person(ws_id, payload.old_speaker, clean_new_speaker)
+
+    # Re-evaluate action conflicts (OWNER_DISPUTE / DEPENDENCY_DEADLOCK) after speaker rename
+    meeting_actions = db.get_action_items_by_meeting(meeting_id)
+    historical_actions = [
+        a for a in db.get_all_active_tasks(workspace_id=ws_id)
+        if a.get("meeting_id") != meeting_id
+    ]
+    refreshed_action_conflicts = audit_service.audit_action_conflicts(
+        candidate_actions=meeting_actions,
+        historical_actions=historical_actions,
+        meeting_id=meeting_id,
+        meeting_date=meeting.get("date"),
+        people_profiles=db.get_workspace_people(ws_id),
+    )
+    db.replace_meeting_action_conflicts(
+        meeting_id=meeting_id,
+        workspace_id=ws_id,
+        new_conflicts=[c.model_dump() for c in refreshed_action_conflicts],
+    )
 
     enrolled_profile = None
     if payload.save_voiceprint and cluster_info and cluster_info.get("embedding"):
+        limits, _, _ = _resolve_workspace_execution_policy(ws_id)
+        existing_profiles = db.get_speaker_profiles(ws_id)
+        existing_names = {p["name"].strip().lower() for p in existing_profiles}
+        if clean_new_speaker.lower() not in existing_names and len(existing_profiles) >= limits.max_voiceprint_profiles:
+            raise HTTPException(
+                status_code=402,
+                detail=(
+                    f"{limits.display_name} plan supports up to {limits.max_voiceprint_profiles} enrolled "
+                    f"voiceprints. Remove an unused profile or upgrade to Pro/Max."
+                ),
+            )
         enrolled_profile = db.upsert_speaker_profile(
             workspace_id=ws_id,
             name=clean_new_speaker,
@@ -1105,6 +1325,7 @@ async def get_meeting_details(meeting_id: str):
         raise HTTPException(status_code=404, detail="Meeting not found")
 
     decisions = [ExtractedDecision(**d) for d in db.get_decisions_by_meeting(meeting_id)]
+    open_decisions = [OpenDecision(**o) for o in db.get_open_decisions_by_meeting(meeting_id)]
     actions = [ExtractedActionItem(**a) for a in db.get_action_items_by_meeting(meeting_id)]
     conflicts = [ConflictRecord(**c) for c in db.get_conflicts_by_meeting(meeting_id)]
     turns = [DiarizedTurn(**t) for t in meeting["turns"]]
@@ -1177,18 +1398,36 @@ async def get_meeting_details(meeting_id: str):
             ))
 
     unresolved_count = sum(1 for c in conflicts if not c.resolved)
+    brief_data = meeting.get("brief")
+    meeting_brief = (
+        MeetingBrief(**brief_data)
+        if brief_data
+        else extractor_service.build_meeting_brief(
+            title=meeting["title"],
+            date=meeting["date"],
+            turns=turns,
+            decisions=decisions,
+            open_decisions=open_decisions,
+            action_items=actions,
+            action_updates=action_updates,
+            conflicts=conflicts,
+        )
+    )
 
     return MeetingIngestResponse(
         meeting_id=meeting_id,
         meeting_title=meeting["title"],
         date=meeting["date"],
+        status=meeting.get("status", "STAGED"),
         turns=turns,
         decisions=decisions,
+        open_decisions=open_decisions,
         action_items=actions,
         action_updates=action_updates,
         conflicts=conflicts,
         has_conflicts=len(conflicts) > 0,
-        unresolved_conflict_count=unresolved_count
+        unresolved_conflict_count=unresolved_count,
+        meeting_brief=meeting_brief,
     )
 
 @router.delete("/{meeting_id}")

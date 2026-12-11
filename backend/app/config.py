@@ -35,6 +35,14 @@ class Settings(BaseConfig):
     LINEAR_TEAM_ID: Optional[str] = os.getenv("LINEAR_TEAM_ID", None)
     GITHUB_TOKEN: Optional[str] = os.getenv("GITHUB_TOKEN", None)
     GITHUB_REPO: str = os.getenv("GITHUB_REPO", "acme-corp/product-roadmap")
+
+    # Billing & Entitlement Verification (fail-closed if unconfigured)
+    STRIPE_SECRET_KEY: Optional[str] = os.getenv("STRIPE_SECRET_KEY", None)
+    STRIPE_WEBHOOK_SECRET: Optional[str] = os.getenv("STRIPE_WEBHOOK_SECRET", None)
+    STRIPE_PRICE_ID_PRO: Optional[str] = os.getenv("STRIPE_PRICE_ID_PRO", None)
+    STRIPE_PRICE_ID_MAX: Optional[str] = os.getenv("STRIPE_PRICE_ID_MAX", None)
+    BILLING_ADMIN_SECRET: Optional[str] = os.getenv("BILLING_ADMIN_SECRET", None)
+    FRONTEND_APP_URL: str = os.getenv("FRONTEND_APP_URL", "http://localhost:3000")
     
     # Security & Auth
     AUTH_SECRET: str = os.getenv("AUTH_SECRET") or os.urandom(32).hex()

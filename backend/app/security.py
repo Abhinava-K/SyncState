@@ -108,3 +108,82 @@ def get_client_ip(request: Request) -> str:
     if forwarded:
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
+
+
+def sign_workspace_entitlement(
+    workspace_id: str,
+    plan_tier: str,
+    entitlement_role: str,
+    subscription_id: str = "",
+    expires_at: str = "",
+) -> str:
+    """Compute an HMAC-SHA256 integrity tag binding a workspace to its paid role."""
+    canonical = f"{workspace_id}|{plan_tier}|{entitlement_role}|{subscription_id}|{expires_at}"
+    return hmac.new(
+        settings.AUTH_SECRET.encode("utf-8"),
+        canonical.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_workspace_entitlement_sig(
+    workspace_id: str,
+    plan_tier: str,
+    entitlement_role: str,
+    subscription_id: str,
+    expires_at: str,
+    signature: str,
+) -> bool:
+    if not signature:
+        return False
+    expected = sign_workspace_entitlement(
+        workspace_id=workspace_id,
+        plan_tier=plan_tier,
+        entitlement_role=entitlement_role,
+        subscription_id=subscription_id or "",
+        expires_at=expires_at or "",
+    )
+    return hmac.compare_digest(expected, signature)
+
+
+def verify_billing_admin_key(provided_key: Optional[str]) -> bool:
+    """Fail-closed constant-time verification for privileged billing provisioning."""
+    configured = settings.BILLING_ADMIN_SECRET or ""
+    if len(configured) < 24 or not provided_key:
+        return False
+    return hmac.compare_digest(configured, provided_key.strip())
+
+
+def verify_stripe_webhook_signature(
+    payload_bytes: bytes,
+    sig_header: Optional[str],
+    webhook_secret: Optional[str],
+    tolerance_sec: int = 300,
+) -> bool:
+    """Verify Stripe-Signature t=...,v1=... HMAC with replay window enforcement."""
+    if not webhook_secret or not sig_header:
+        return False
+    parts = {}
+    v1_sigs = []
+    for item in sig_header.split(","):
+        if "=" not in item:
+            continue
+        k, v = item.strip().split("=", 1)
+        if k == "v1":
+            v1_sigs.append(v)
+        else:
+            parts[k] = v
+    ts_raw = parts.get("t")
+    if not ts_raw or not ts_raw.isdigit() or not v1_sigs:
+        return False
+    ts_val = int(ts_raw)
+    if abs(int(time.time()) - ts_val) > tolerance_sec:
+        return False
+
+    signed_payload = f"{ts_val}.".encode("utf-8") + payload_bytes
+    expected_v1 = hmac.new(
+        webhook_secret.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+    return any(hmac.compare_digest(expected_v1, candidate) for candidate in v1_sigs)

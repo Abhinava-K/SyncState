@@ -2,7 +2,7 @@ from fastapi import FastAPI, Depends, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 from app.config import settings
-from app.api.routes import meetings, staging, digests, settings as settings_route, auth, actions, contact
+from app.api.routes import meetings, staging, digests, settings as settings_route, auth, actions, contact, billing, people
 from app.services.extractor_service import extractor_service
 from app.services.memory_service import memory_service
 from app.services.audit_service import audit_service
@@ -29,11 +29,13 @@ app.add_middleware(
 
 # Include Routers
 app.include_router(auth.router)
+app.include_router(billing.router)
 app.include_router(meetings.router)
 app.include_router(staging.router)
 app.include_router(actions.router)
 app.include_router(digests.router)
 app.include_router(settings_route.router)
+app.include_router(people.router)
 app.include_router(contact.router)
 
 @app.get("/")
@@ -95,6 +97,7 @@ async def seed_demo_data():
     ]
     db.save_meeting(m1_id, "Architecture & Roadmap Alignment", "2026-10-12", m1_turns)
 
+    seed_allow_llm = False
     # Decisions for Meeting 1
     d1 = {
         "id": "dec_arch_postgres",
@@ -105,7 +108,7 @@ async def seed_demo_data():
         "turn_index": 0,
         "verbatim_quote": "We chose PostgreSQL for our database architecture and we are completely standardizing on it.",
         "status": "ACTIVE",
-        "embedding": await memory_service.get_embedding("Topic: Database Architecture. Statement: Standardize on PostgreSQL")
+        "embedding": await memory_service.get_embedding("Topic: Database Architecture. Statement: Standardize on PostgreSQL", allow_llm=seed_allow_llm)
     }
     d2 = {
         "id": "dec_freeze_nov15",
@@ -116,7 +119,7 @@ async def seed_demo_data():
         "turn_index": 1,
         "verbatim_quote": "Our hard release freeze deadline is set for November 15th to allow two weeks of QA.",
         "status": "ACTIVE",
-        "embedding": await memory_service.get_embedding("Topic: Release Timeline. Statement: Release freeze deadline set for November 15th")
+        "embedding": await memory_service.get_embedding("Topic: Release Timeline. Statement: Release freeze deadline set for November 15th", allow_llm=seed_allow_llm)
     }
     db.save_decisions([d1, d2])
 

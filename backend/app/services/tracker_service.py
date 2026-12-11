@@ -51,14 +51,16 @@ class TrackerService:
     async def dispatch_action_items(
         self,
         action_ids: List[str],
-        provider: str = "linear"
+        provider: str = "linear",
+        workspace_id: str = "ws_default",
+        allow_live: bool = True,
     ) -> List[CreatedTicket]:
         """
         Dispatches approved action items to Linear or GitHub Issues.
         """
         created_tickets: List[CreatedTicket] = []
 
-        all_actions = db.get_all_active_tasks()
+        all_actions = db.get_all_active_tasks(workspace_id=workspace_id)
         target_actions = [a for a in all_actions if a["id"] in action_ids]
 
         for action in target_actions:
@@ -75,9 +77,9 @@ class TrackerService:
                 ))
                 continue
 
-            # Try live API if configured and mode is 'live'
+            # Try live API if plan allows it, configured, and mode is 'live'
             ticket = None
-            if self.mode == "live":
+            if allow_live and self.mode == "live":
                 if provider == "linear" and self.linear_key:
                     ticket = await self._dispatch_to_linear(action)
                 elif provider == "github" and self.github_token:

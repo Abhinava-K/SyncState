@@ -1,10 +1,156 @@
 import json
 import uuid
 import re
-from typing import List, Dict, Any, Optional
+from datetime import datetime, timedelta
+from typing import List, Dict, Any, Optional, Tuple
 import httpx
 from app.config import settings
 from app.schemas.payloads import ConflictType, ConflictRecord
+
+_MONTH_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+_DAY_ORDER = {
+    "monday": 1, "tuesday": 2, "wednesday": 3, "thursday": 4,
+    "friday": 5, "saturday": 6, "sunday": 7,
+}
+
+
+def _contains_term(text: str, term: str) -> bool:
+    """Word-boundary match so 'rest' does not match 'restore' or 'interest'."""
+    if not term:
+        return False
+    return bool(re.search(rf'(?<!\w){re.escape(term.lower())}(?!\w)', text.lower()))
+
+
+def parse_deadline_comparable(
+    deadline_str: Optional[str],
+    reference_date: Optional[str] = None,
+) -> Optional[Tuple[str, Any]]:
+    """
+    Normalizes deadline expressions into comparable tuples:
+    - ('date', datetime) for calendar / relative dates when resolvable
+    - ('weekday', int) for standalone weekdays (Monday=1..Sunday=7, 'next Tuesday'=9)
+    """
+    if not deadline_str:
+        return None
+    s = deadline_str.strip().lower()
+    if not s or s in {"next sprint", "tbd", "none", "completed in meeting"}:
+        return None
+
+    ref_dt: Optional[datetime] = None
+    if reference_date:
+        try:
+            ref_dt = datetime.strptime(reference_date[:10], "%Y-%m-%d")
+        except Exception:
+            ref_dt = None
+
+    # 1. Explicit ISO date (YYYY-MM-DD)
+    m_iso = re.search(r'\b(\d{4}-\d{2}-\d{2})\b', s)
+    if m_iso:
+        try:
+            return ("date", datetime.strptime(m_iso.group(1), "%Y-%m-%d"))
+        except Exception:
+            pass
+
+    # 2. Month Day ("Nov 5", "November 15th", "15 Nov")
+    m_md = re.search(
+        r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b',
+        s,
+    )
+    if not m_md:
+        m_dm = re.search(
+            r'\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:,?\s*(\d{4}))?\b',
+            s,
+        )
+        if m_dm:
+            day_num = int(m_dm.group(1))
+            month_num = _MONTH_MAP.get(m_dm.group(2))
+            year_num = int(m_dm.group(3)) if m_dm.group(3) else (ref_dt.year if ref_dt else datetime.now().year)
+            if month_num and 1 <= day_num <= 31:
+                try:
+                    return ("date", datetime(year_num, month_num, day_num))
+                except ValueError:
+                    pass
+    else:
+        month_num = _MONTH_MAP.get(m_md.group(1))
+        day_num = int(m_md.group(2))
+        year_num = int(m_md.group(3)) if m_md.group(3) else (ref_dt.year if ref_dt else datetime.now().year)
+        if month_num and 1 <= day_num <= 31:
+            try:
+                return ("date", datetime(year_num, month_num, day_num))
+            except ValueError:
+                pass
+
+    # 3. Relative day keywords
+    base_dt = ref_dt or datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    if "today" in s or "eod" in s or "tonight" in s:
+        return ("date", base_dt)
+    if "tomorrow" in s:
+        return ("date", base_dt + timedelta(days=1))
+    if "next week" in s:
+        return ("weekday", 8)
+
+    # 4. Weekday name ("Tuesday", "next Friday")
+    m_day = re.search(r'\b(next\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', s)
+    if m_day:
+        is_next = bool(m_day.group(1))
+        day_val = _DAY_ORDER[m_day.group(2)] + (7 if is_next else 0)
+        return ("weekday", day_val)
+
+    return None
+
+
+def is_deadline_on_or_before(
+    cand_deadline: Optional[str],
+    hist_deadline: Optional[str],
+    cand_ref_date: Optional[str] = None,
+    hist_ref_date: Optional[str] = None,
+) -> bool:
+    c_parsed = parse_deadline_comparable(cand_deadline, cand_ref_date)
+    h_parsed = parse_deadline_comparable(hist_deadline, hist_ref_date)
+    if not c_parsed or not h_parsed:
+        return False
+
+    c_kind, c_val = c_parsed
+    h_kind, h_val = h_parsed
+
+    if c_kind == "date" and h_kind == "date":
+        return c_val <= h_val
+    if c_kind == "weekday" and h_kind == "weekday":
+        return c_val <= h_val
+    # Mixed date vs weekday when reference date exists: convert weekday to nearest upcoming date from ref
+    if c_kind == "weekday" and h_kind == "date" and cand_ref_date:
+        try:
+            ref = datetime.strptime(cand_ref_date[:10], "%Y-%m-%d")
+            offset = (c_val - (ref.isoweekday()))
+            if offset < 0:
+                offset += 7
+            return (ref + timedelta(days=offset)) <= h_val
+        except Exception:
+            return False
+    if c_kind == "date" and h_kind == "weekday" and hist_ref_date:
+        try:
+            ref = datetime.strptime(hist_ref_date[:10], "%Y-%m-%d")
+            offset = (h_val - (ref.isoweekday()))
+            if offset < 0:
+                offset += 7
+            return c_val <= (ref + timedelta(days=offset))
+        except Exception:
+            return False
+    return False
 
 class AuditService:
     def __init__(self):
@@ -18,7 +164,10 @@ class AuditService:
         self,
         candidate_decision: Dict[str, Any],
         historical_matches: List[Dict[str, Any]],
-        meeting_id: str
+        meeting_id: str,
+        allow_llm: bool = True,
+        api_key_override: Optional[str] = None,
+        owner_note: Optional[str] = None,
     ) -> List[ConflictRecord]:
         """
         Audits a candidate decision against relevant historical decisions retrieved from memory.
@@ -26,11 +175,168 @@ class AuditService:
         detected_conflicts: List[ConflictRecord] = []
 
         for hist in historical_matches:
-            conflict = await self._evaluate_pair(candidate_decision, hist, meeting_id)
+            conflict = await self._evaluate_pair(
+                candidate_decision,
+                hist,
+                meeting_id,
+                allow_llm=allow_llm,
+                api_key_override=api_key_override,
+                owner_note=owner_note,
+            )
             if conflict:
                 detected_conflicts.append(conflict)
 
         return detected_conflicts
+
+    async def audit_intra_meeting_decisions(
+        self,
+        decisions: List[Dict[str, Any]],
+        meeting_id: str,
+        allow_llm: bool = True,
+        api_key_override: Optional[str] = None,
+        existing_conflicts: Optional[List[ConflictRecord]] = None,
+    ) -> List[ConflictRecord]:
+        """
+        Detects contradictions between two decisions proposed within the same meeting.
+        Skips pairs where the candidate already carries an identical conflict type to avoid duplicate alerts.
+        """
+        if len(decisions) < 2:
+            return []
+
+        existing_keys = {
+            (c.candidate_decision_id, c.conflict_type)
+            for c in (existing_conflicts or [])
+        }
+        intra_conflicts: List[ConflictRecord] = []
+
+        for i in range(len(decisions)):
+            for j in range(i + 1, len(decisions)):
+                d_prev = decisions[i]
+                d_curr = decisions[j]
+                hist_stub = {
+                    **d_prev,
+                    "meeting_title": "Earlier in Current Session",
+                }
+                conflict = await self._evaluate_pair(
+                    d_curr,
+                    hist_stub,
+                    meeting_id,
+                    allow_llm=allow_llm,
+                    api_key_override=api_key_override,
+                )
+                if conflict:
+                    if (
+                        (d_curr["id"], conflict.conflict_type) in existing_keys
+                        or (d_prev["id"], conflict.conflict_type) in existing_keys
+                    ):
+                        continue
+                    existing_keys.add((d_curr["id"], conflict.conflict_type))
+                    intra_conflicts.append(conflict)
+
+        return intra_conflicts
+
+    def audit_decision_vs_actions(
+        self,
+        candidate_decisions: List[Dict[str, Any]],
+        historical_actions: List[Dict[str, Any]],
+        meeting_id: str,
+        existing_conflicts: Optional[List[ConflictRecord]] = None,
+    ) -> List[ConflictRecord]:
+        """
+        Detects when a newly proposed decision directly reverses or invalidates an active RUNNING action item
+        (e.g., abandoning a framework or API contract that an engineer is actively building).
+        """
+        if not candidate_decisions or not historical_actions:
+            return []
+
+        existing_types_by_cand = {
+            (c.candidate_decision_id, c.conflict_type)
+            for c in (existing_conflicts or [])
+        }
+        conflicts: List[ConflictRecord] = []
+        reversal_cues = ("drop", "abandon", "cancel", "stop using", "replace", "switch away", "switch to", "migrate away")
+
+        contract_tech_tokens = [
+            ("postgresql", "mongodb"),
+            ("postgres", "mongodb"),
+            ("rest", "grpc"),
+            ("rest", "graphql"),
+            ("graphql", "grpc"),
+            ("react", "vue"),
+            ("jwt", "session cookie"),
+            ("stripe", "paypal"),
+        ]
+
+        for dec in candidate_decisions:
+            stmt_low = (dec.get("statement") or "").lower()
+            if self.is_resolution_statement(stmt_low):
+                continue
+
+            for act in historical_actions:
+                if act.get("meeting_id") == meeting_id:
+                    continue
+                if (act.get("status") or "RUNNING") == "CLOSED":
+                    continue
+                task_low = (act.get("task") or "").lower()
+
+                # Case 1: Active task builds tech A, decision proposes tech B
+                matched_conflict = None
+                for t1, t2 in contract_tech_tokens:
+                    if _contains_term(task_low, t1) and _contains_term(stmt_low, t2) and not _contains_term(stmt_low, t1):
+                        matched_conflict = (t1, t2)
+                        break
+                    if _contains_term(task_low, t2) and _contains_term(stmt_low, t1) and not _contains_term(stmt_low, t2):
+                        matched_conflict = (t2, t1)
+                        break
+
+                if matched_conflict:
+                    if (dec["id"], ConflictType.TECH_STACK_REVERSAL) in existing_types_by_cand:
+                        continue
+                    old_t, new_t = matched_conflict
+                    existing_types_by_cand.add((dec["id"], ConflictType.TECH_STACK_REVERSAL))
+                    conflicts.append(ConflictRecord(
+                        id=f"conf_{uuid.uuid4().hex[:8]}",
+                        meeting_id=meeting_id,
+                        candidate_decision_id=dec["id"],
+                        historical_decision_id=act["id"],
+                        historical_meeting_title=act.get("meeting_title", "Active Deliverable"),
+                        historical_statement=f"Active task ({act.get('assignee', 'Owner')}): {act.get('task')}",
+                        historical_quote=act.get("verbatim_quote", act.get("task", "")),
+                        candidate_quote=dec.get("verbatim_quote", dec.get("statement", "")),
+                        candidate_statement=dec.get("statement", ""),
+                        conflict_type=ConflictType.TECH_STACK_REVERSAL,
+                        reasoning=f"Decision proposes '{new_t.upper()}', while {act.get('assignee', 'an owner')} is actively executing '{act.get('task')}' built around '{old_t.upper()}'.",
+                        confidence=0.86,
+                        resolved=False,
+                    ))
+                    continue
+
+                # Case 2: Explicit abandonment of a domain/tool currently in active execution
+                if any(cue in stmt_low for cue in reversal_cues):
+                    task_words = [
+                        w for w in re.findall(r'[a-zA-Z]{4,}', task_low)
+                        if w not in {"with", "from", "that", "this", "will", "build", "deliver", "finish", "implement", "create", "migrate", "integration"}
+                    ]
+                    overlap = [w for w in task_words if _contains_term(stmt_low, w)]
+                    if len(overlap) >= 2 and (dec["id"], ConflictType.POLICY_REVERSAL) not in existing_types_by_cand:
+                        existing_types_by_cand.add((dec["id"], ConflictType.POLICY_REVERSAL))
+                        conflicts.append(ConflictRecord(
+                            id=f"conf_{uuid.uuid4().hex[:8]}",
+                            meeting_id=meeting_id,
+                            candidate_decision_id=dec["id"],
+                            historical_decision_id=act["id"],
+                            historical_meeting_title=act.get("meeting_title", "Active Deliverable"),
+                            historical_statement=f"Active task ({act.get('assignee', 'Owner')}): {act.get('task')}",
+                            historical_quote=act.get("verbatim_quote", act.get("task", "")),
+                            candidate_quote=dec.get("verbatim_quote", dec.get("statement", "")),
+                            candidate_statement=dec.get("statement", ""),
+                            conflict_type=ConflictType.POLICY_REVERSAL,
+                            reasoning=f"Proposed decision appears to cancel or reverse work currently underway by {act.get('assignee', 'an owner')} ('{act.get('task')}').",
+                            confidence=0.83,
+                            resolved=False,
+                        ))
+
+        return conflicts
 
     def is_resolution_statement(self, text: str) -> bool:
         resolution_patterns = [
@@ -43,7 +349,10 @@ class AuditService:
         self,
         candidate: Dict[str, Any],
         historical: Dict[str, Any],
-        meeting_id: str
+        meeting_id: str,
+        allow_llm: bool = True,
+        api_key_override: Optional[str] = None,
+        owner_note: Optional[str] = None,
     ) -> Optional[ConflictRecord]:
         cand_text = candidate["statement"]
         hist_text = historical["statement"]
@@ -100,10 +409,15 @@ class AuditService:
                     # Reaffirming original November 15th freeze -> 100% compatible
                     return None
 
-        # 1. LLM NLI evaluation if Gemini key is available
-        if self.api_key:
+        # 1. LLM NLI evaluation if allowed and Gemini key is available
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if allow_llm and effective_key:
             try:
-                llm_result = await self._call_gemini_auditor(candidate, historical)
+                llm_result = await self._call_gemini_auditor(
+                    candidate,
+                    historical,
+                    api_key_override=effective_key,
+                )
                 if llm_result and llm_result.get("stance") == "DIRECT_CONFLICT" and llm_result.get("confidence", 0) >= 0.70:
                     ctype = llm_result.get("conflict_type", ConflictType.POLICY_REVERSAL)
                     if isinstance(ctype, str) and ctype in ConflictType.__members__:
@@ -117,6 +431,8 @@ class AuditService:
                         historical_statement=historical["statement"],
                         historical_quote=historical.get("verbatim_quote", ""),
                         candidate_quote=candidate.get("verbatim_quote", ""),
+                        candidate_statement=candidate.get("statement", ""),
+                        owner_note=owner_note,
                         conflict_type=ctype,
                         reasoning=llm_result.get("reasoning", "A contradiction with earlier policy was identified."),
                         confidence=round(llm_result.get("confidence", 0.85), 2),
@@ -128,13 +444,14 @@ class AuditService:
                 pass
 
         # 2. Deterministic Semantic Contradiction Evaluator
-        return self._heuristic_audit(candidate, historical, meeting_id)
+        return self._heuristic_audit(candidate, historical, meeting_id, owner_note=owner_note)
 
     def _heuristic_audit(
         self,
         candidate: Dict[str, Any],
         historical: Dict[str, Any],
-        meeting_id: str
+        meeting_id: str,
+        owner_note: Optional[str] = None,
     ) -> Optional[ConflictRecord]:
         cand_stmt = candidate["statement"].lower()
         hist_stmt = historical["statement"].lower()
@@ -152,8 +469,8 @@ class AuditService:
             ("uuid", "auto-increment", "Data Model Primary Key Contract")
         ]
         for c1, c2, domain in contract_pairs:
-            if (c1 in hist_stmt and c2 in cand_stmt) or (c2 in hist_stmt and c1 in cand_stmt):
-                past_proto = c1 if c1 in hist_stmt else c2
+            if (_contains_term(hist_stmt, c1) and _contains_term(cand_stmt, c2)) or (_contains_term(hist_stmt, c2) and _contains_term(cand_stmt, c1)):
+                past_proto = c1 if _contains_term(hist_stmt, c1) else c2
                 new_proto = c2 if past_proto == c1 else c1
                 return ConflictRecord(
                     id=f"conf_{uuid.uuid4().hex[:8]}",
@@ -164,6 +481,8 @@ class AuditService:
                     historical_statement=historical["statement"],
                     historical_quote=hist_quote or historical["statement"],
                     candidate_quote=cand_quote or candidate["statement"],
+                    candidate_statement=candidate["statement"],
+                    owner_note=owner_note,
                     conflict_type=ConflictType.CONTRACT_INVERSION,
                     reasoning=f"Interface Contract Inversion: Previous sync locked '{past_proto.upper()}' for {domain}, but current proposal introduces '{new_proto.upper()}' breaking contract compatibility.",
                     confidence=0.91,
@@ -186,11 +505,11 @@ class AuditService:
         ]
 
         def _get_active_tech(stmt: str, t1: str, t2: str) -> Optional[str]:
-            t1_neg = bool(re.search(rf'\b(?:rejecting|rejected|reject|not using|drop|dropping|instead of)\s+(?:using\s+)?{t1}\b', stmt, re.IGNORECASE))
-            t2_neg = bool(re.search(rf'\b(?:rejecting|rejected|reject|not using|drop|dropping|instead of)\s+(?:using\s+)?{t2}\b', stmt, re.IGNORECASE))
-            if t1 in stmt and not t1_neg:
+            t1_neg = bool(re.search(rf'\b(?:rejecting|rejected|reject|not using|drop|dropping|instead of)\s+(?:using\s+)?{re.escape(t1)}\b', stmt, re.IGNORECASE))
+            t2_neg = bool(re.search(rf'\b(?:rejecting|rejected|reject|not using|drop|dropping|instead of)\s+(?:using\s+)?{re.escape(t2)}\b', stmt, re.IGNORECASE))
+            if _contains_term(stmt, t1) and not t1_neg:
                 return t1
-            if t2 in stmt and not t2_neg:
+            if _contains_term(stmt, t2) and not t2_neg:
                 return t2
             return None
 
@@ -210,6 +529,8 @@ class AuditService:
                     historical_statement=historical["statement"],
                     historical_quote=hist_quote or historical["statement"],
                     candidate_quote=cand_quote or candidate["statement"],
+                    candidate_statement=candidate["statement"],
+                    owner_note=owner_note,
                     conflict_type=ConflictType.TECH_STACK_REVERSAL,
                     reasoning=f"Meeting decision proposes using {cand_choice.upper()}, which directly contradicts earlier institutional agreement to use {hist_choice.upper()} without an acknowledged migration approval.",
                     confidence=0.92,
@@ -244,6 +565,8 @@ class AuditService:
                     historical_statement=historical["statement"],
                     historical_quote=hist_quote or historical["statement"],
                     candidate_quote=cand_quote or candidate["statement"],
+                    candidate_statement=candidate["statement"],
+                    owner_note=owner_note,
                     conflict_type=ConflictType.TIMELINE_SLIP,
                     reasoning=f"Timeline conflict: Previous sync fixed release milestone for '{dates_hist[0]}', whereas current meeting suggests shifting it to '{dates_cand[0]}' without formal schedule sign-off.",
                     confidence=0.88,
@@ -267,6 +590,8 @@ class AuditService:
                     historical_statement=historical["statement"],
                     historical_quote=hist_quote or historical["statement"],
                     candidate_quote=cand_quote or candidate["statement"],
+                    candidate_statement=candidate["statement"],
+                    owner_note=owner_note,
                     conflict_type=ConflictType.POLICY_REVERSAL,
                     reasoning=f"Policy reversal detected regarding '{candidate.get('topic', 'Topic')}': Opposing stances recorded between past and current discussions.",
                     confidence=0.82,
@@ -275,11 +600,30 @@ class AuditService:
 
         return None
 
+    @staticmethod
+    def infer_domains_for_text(text: str) -> List[str]:
+        low = (text or "").lower()
+        mapping = [
+            ("Payments", {"checkout", "payment", "stripe", "billing"}),
+            ("Auth & Security", {"auth", "jwt", "session", "login", "oauth", "mfa", "security"}),
+            ("Database Architecture", {"database", "postgres", "postgresql", "mongodb", "schema", "sql", "redis"}),
+            ("API Architecture", {"api", "endpoint", "rest", "grpc", "graphql", "openapi"}),
+            ("Analytics", {"analytics", "telemetry", "metrics"}),
+            ("Frontend & UI", {"tailwind", "react", "frontend", "landing page", "ui", "theme"}),
+        ]
+        found: List[str] = []
+        for label, keywords in mapping:
+            if any(_contains_term(low, w) for w in keywords):
+                found.append(label)
+        return found
+
     def audit_action_conflicts(
         self,
         candidate_actions: List[Dict[str, Any]],
         historical_actions: List[Dict[str, Any]],
-        meeting_id: str
+        meeting_id: str,
+        meeting_date: Optional[str] = None,
+        people_profiles: Optional[List[Dict[str, Any]]] = None,
     ) -> List[ConflictRecord]:
         """
         Deep Architectural Collision Engine for Action Items:
@@ -289,15 +633,11 @@ class AuditService:
         conflicts: List[ConflictRecord] = []
         all_actions = historical_actions + candidate_actions
 
-        day_order = {
-            "monday": 1, "tuesday": 2, "wednesday": 3, "thursday": 4, "friday": 5, "saturday": 6, "sunday": 7
-        }
-
         # Domain clusters grouping synonymous architecture concepts
         domain_clusters = [
             ("payments", {"checkout", "payment", "stripe", "billing"}),
             ("auth", {"auth", "jwt", "session", "login", "oauth"}),
-            ("database", {"database", "postgres", "mongodb", "schema", "sql"}),
+            ("database", {"database", "postgres", "postgresql", "mongodb", "schema", "sql"}),
             ("api", {"api", "endpoint", "rest", "grpc", "graphql"}),
             ("analytics", {"analytics", "telemetry", "metrics"})
         ]
@@ -307,21 +647,23 @@ class AuditService:
             found = set()
             t_lower = text.lower()
             for cluster_name, words in domain_clusters:
-                if any(w in t_lower for w in words):
+                if any(_contains_term(t_lower, w) for w in words):
                     found.add(cluster_name)
             return found
 
-        def extract_day_index(deadline_str: Optional[str]) -> Optional[int]:
-            if not deadline_str:
-                return None
-            m = re.search(r'\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', deadline_str.lower())
-            if m:
-                return day_order.get(m.group(1))
-            return None
+        def _person_role_tag(name: str) -> str:
+            if not people_profiles or not name:
+                return ""
+            clean = name.split("(")[0].strip().lower()
+            for p in people_profiles:
+                if (p.get("name") or "").strip().lower() == clean and p.get("role"):
+                    return f" ({p['role']})"
+            return ""
 
         for cand in candidate_actions:
             cand_task = cand.get("task", "").lower()
             cand_assignee = cand.get("assignee", "")
+            cand_assignee_clean = cand_assignee.split("(")[0].strip()
             cand_deadline = cand.get("deadline") or ""
             cand_clusters = get_clusters(cand_task)
 
@@ -329,14 +671,16 @@ class AuditService:
                 continue
 
             is_downstream = bool(re.search(r'\b(test\w*|qa|benchmark\w*|deploy\w*|release\w*)\b', cand_task))
-            is_prerequisite = bool(re.search(r'\b(build\w*|finish\w*|deliver\w*|implement\w*|develop\w*|create\w*|migrat\w*|integrat\w*)\b', cand_task))
 
             for hist in all_actions:
                 if hist.get("id") == cand.get("id"):
                     continue
+                if (hist.get("status") or "RUNNING") == "CLOSED":
+                    continue
 
                 hist_task = hist.get("task", "").lower()
                 hist_assignee = hist.get("assignee", "")
+                hist_assignee_clean = hist_assignee.split("(")[0].strip()
                 hist_deadline = hist.get("deadline") or ""
                 hist_clusters = get_clusters(hist_task)
 
@@ -344,17 +688,17 @@ class AuditService:
                 if not common_clusters:
                     continue
 
-                cluster_label = max(common_clusters, key=lambda c: sum(1 for w in cluster_words_dict[c] if w in cand_task or w in hist_task))
+                cluster_label = max(common_clusters, key=lambda c: sum(1 for w in cluster_words_dict[c] if _contains_term(cand_task, w) or _contains_term(hist_task, w)))
 
-                # 1. Dependency Deadlock Detection
+                # 1. Dependency Deadlock Detection (supports calendar dates, relative dates & weekdays)
                 hist_is_prereq = bool(re.search(r'\b(build\w*|finish\w*|deliver\w*|implement\w*|develop\w*|create\w*|migrat\w*|integrat\w*)\b', hist_task))
                 if is_downstream and hist_is_prereq:
-                    cand_day_val = extract_day_index(cand_deadline)
-                    hist_day_val = extract_day_index(hist_deadline)
-
-                    deadlock_detected = False
-                    if cand_day_val and hist_day_val and cand_day_val <= hist_day_val:
-                        deadlock_detected = True
+                    deadlock_detected = is_deadline_on_or_before(
+                        cand_deadline,
+                        hist_deadline,
+                        cand_ref_date=meeting_date,
+                        hist_ref_date=hist.get("meeting_date"),
+                    )
 
                     if deadlock_detected:
                         conflicts.append(ConflictRecord(
@@ -366,28 +710,33 @@ class AuditService:
                             historical_statement=f"Prerequisite deliverable: {hist.get('task')} (Assigned to {hist_assignee}, Due: {hist.get('deadline')})",
                             historical_quote=hist.get("verbatim_quote", hist.get("task")),
                             candidate_quote=cand.get("verbatim_quote", cand.get("task")),
+                            candidate_statement=f"{cand.get('task')} (Assigned to {cand_assignee}, Due: {cand.get('deadline')})",
                             conflict_type=ConflictType.DEPENDENCY_DEADLOCK,
                             reasoning=f"Dependency Deadlock: Downstream task '{cand.get('task')}' is scheduled for '{cand.get('deadline')}', but prerequisite '{hist.get('task')}' is not scheduled to complete until '{hist.get('deadline')}'. Testing cannot precede deliverable completion.",
                             confidence=0.94,
                             resolved=False
                         ))
 
-                # 2. Ownership Dispute Detection
-                if cand_assignee and hist_assignee and cand_assignee.lower() != hist_assignee.lower():
+                # 2. Ownership Dispute Detection (role-aware)
+                if cand_assignee_clean and hist_assignee_clean and cand_assignee_clean.lower() != hist_assignee_clean.lower():
                     cand_is_owner = bool(re.search(r'\b(ownership|lead|migration|deliver|build|implement)\b', cand_task))
                     hist_is_owner = bool(re.search(r'\b(ownership|lead|migration|deliver|build|implement)\b', hist_task))
                     if cand_is_owner and hist_is_owner and not is_downstream and not bool(re.search(r'\b(test\w*|qa)\b', cand_task)):
+                        hist_role = _person_role_tag(hist_assignee_clean)
+                        cand_role = _person_role_tag(cand_assignee_clean)
                         conflicts.append(ConflictRecord(
                             id=f"conf_{uuid.uuid4().hex[:8]}",
                             meeting_id=meeting_id,
                             candidate_decision_id=cand["id"],
                             historical_decision_id=hist["id"],
                             historical_meeting_title=hist.get("meeting_title", "Prior Assignment"),
-                            historical_statement=f"Feature ownership held by {hist_assignee}: '{hist.get('task')}'",
+                            historical_statement=f"Feature ownership held by {hist_assignee_clean}{hist_role}: '{hist.get('task')}'",
                             historical_quote=hist.get("verbatim_quote", hist.get("task")),
                             candidate_quote=cand.get("verbatim_quote", cand.get("task")),
+                            candidate_statement=f"Proposed ownership for {cand_assignee_clean}{cand_role}: '{cand.get('task')}'",
+                            owner_note=f"Prior owner: {hist_assignee_clean}{hist_role}",
                             conflict_type=ConflictType.OWNER_DISPUTE,
-                            reasoning=f"Ownership Dispute: Domain '{cluster_label.upper()}' previously assigned to {hist_assignee} is now being assigned to {cand_assignee} without recorded handoff or role clarification.",
+                            reasoning=f"Ownership Dispute: Domain '{cluster_label.upper()}' previously assigned to {hist_assignee_clean}{hist_role} is now being assigned to {cand_assignee_clean}{cand_role} without recorded handoff or role clarification.",
                             confidence=0.87,
                             resolved=False
                         ))
@@ -403,7 +752,15 @@ class AuditService:
 
         return unique_conflicts
 
-    async def _call_gemini_auditor(self, candidate: Dict[str, Any], historical: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    async def _call_gemini_auditor(
+        self,
+        candidate: Dict[str, Any],
+        historical: Dict[str, Any],
+        api_key_override: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        effective_key = api_key_override if api_key_override is not None else self.api_key
+        if not effective_key:
+            return None
         prompt = f"""
 You are an expert organizational governance and decision audit auditor.
 Compare these two team decisions from different meetings:
@@ -435,7 +792,7 @@ Respond ONLY with valid JSON matching:
   "reasoning": "Clear 1-2 sentence explanation of the evaluation"
 }}
 """
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={self.api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={effective_key}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"response_mime_type": "application/json"}

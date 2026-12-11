@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api, setActiveWorkspaceId, setAuthToken } from './api';
-import { MeetingIngestResponse, MeetingSummaryItem, WeeklyDigestResponse, UserInfo, WorkspaceInfo, AuthResponse } from './types';
+import { MeetingIngestResponse, MeetingSummaryItem, WeeklyDigestResponse, UserInfo, WorkspaceInfo, AuthResponse, WorkspacePlanInfo } from './types';
+import { PlanModal } from './components/PlanModal';
 import { TranscriptViewer } from './components/TranscriptViewer';
 import { ConflictDiffCard } from './components/ConflictDiffCard';
 import { ActionItemRow } from './components/ActionItemRow';
@@ -19,6 +20,7 @@ import { ContactPage } from './components/ContactPage';
 import { ActionLineageModal } from './components/ActionLineageModal';
 import { CommandPalette } from './components/CommandPalette';
 import { FullTranscriptModal } from './components/FullTranscriptModal';
+import { PeopleRolesModal } from './components/PeopleRolesModal';
 import { findMatchingTurnIndex } from './utils/formatters';
 import {
   Layers,
@@ -41,6 +43,9 @@ import {
   GitBranch,
   Search,
   FileText,
+  Users,
+  Copy,
+  HelpCircle,
 } from 'lucide-react';
 
 export function humanizeTitle(raw?: string | null): { title: string; slug: string } {
@@ -176,7 +181,13 @@ export const App: React.FC = () => {
   const [showDigestModal, setShowDigestModal] = useState(false);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
   const [showActionLineageModal, setShowActionLineageModal] = useState(false);
+  const [showPeopleModal, setShowPeopleModal] = useState(false);
+  const [showBriefNotes, setShowBriefNotes] = useState(true);
+  const [resolvingOpenId, setResolvingOpenId] = useState<string | null>(null);
+  const [openDecisionDraft, setOpenDecisionDraft] = useState<string>('');
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showPlanModal, setShowPlanModal] = useState(false);
+  const [workspacePlan, setWorkspacePlan] = useState<WorkspacePlanInfo | null>(null);
   const [showCleanSlateModal, setShowCleanSlateModal] = useState(false);
   const [isClearingSlate, setIsClearingSlate] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
@@ -253,6 +264,34 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [meetings, isCommitting, unresolvedConflicts.length, approvedCount, showCommandPalette, showCleanSlateModal]);
 
+  const loadWorkspacePlan = () => {
+    api.getWorkspacePlan().then(setWorkspacePlan).catch(() => {});
+  };
+
+  // Verify Stripe Checkout return URL session if redirected back from billing
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const checkoutState = params.get('checkout');
+    const sessionId = params.get('session_id');
+    if (checkoutState === 'success' && sessionId) {
+      api.verifyBillingCheckout(sessionId)
+        .then((updated) => {
+          setWorkspacePlan(updated);
+          loadConfig();
+          showNotice('success', `Verified payment: ${updated.display_name} (${updated.entitlement_role}) is now active.`);
+        })
+        .catch((err) => {
+          showNotice('error', err instanceof Error ? err.message : 'Unable to verify checkout session.');
+        })
+        .finally(() => {
+          window.history.replaceState({}, '', window.location.pathname);
+        });
+    } else if (checkoutState === 'cancelled') {
+      showNotice('error', 'Checkout cancelled. Workspace role was not changed.');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
   // Load user profile first so workspace scope is synchronized before fetching meetings
   useEffect(() => {
     let active = true;
@@ -261,6 +300,7 @@ export const App: React.FC = () => {
       if (active) {
         refreshMeetings();
         loadConfig();
+        loadWorkspacePlan();
       }
     })();
     return () => {
@@ -395,13 +435,43 @@ export const App: React.FC = () => {
     editedStatement?: string
   ) => {
     try {
-      await api.resolveConflict(conflictId, choice, editedStatement);
-      showNotice('success', `Conflict resolved via ${choice}`);
+      const res = await api.resolveConflict(conflictId, choice, editedStatement);
+      if (res.new_conflicts_count && res.new_conflicts_count > 0) {
+        showNotice('error', res.message);
+      } else {
+        showNotice('success', `Conflict resolved via ${choice}`);
+      }
       if (currentMeetingId) {
         await loadMeeting(currentMeetingId);
       }
     } catch (err: any) {
       showNotice('error', err.message || 'Failed to resolve conflict');
+    }
+  };
+
+  // Open Decision Resolution ("Decisions to Be Made")
+  const handleResolveOpenDecision = async (
+    openId: string,
+    action: 'RESOLVE' | 'DEFER',
+    statement?: string
+  ) => {
+    try {
+      const res = await api.resolveOpenDecision(openId, {
+        action,
+        decision_statement: statement,
+      });
+      if (res.conflicts && res.conflicts.length > 0) {
+        showNotice('error', `Decision ratified, but detected ${res.conflicts.length} collision(s) with past memory!`);
+      } else {
+        showNotice('success', action === 'DEFER' ? 'Open decision deferred.' : 'Open decision ratified into institutional memory.');
+      }
+      setResolvingOpenId(null);
+      setOpenDecisionDraft('');
+      if (currentMeetingId) {
+        await loadMeeting(currentMeetingId);
+      }
+    } catch (err: any) {
+      showNotice('error', err.message || 'Failed to resolve open decision');
     }
   };
 
@@ -630,6 +700,13 @@ export const App: React.FC = () => {
               <span>Action Lineage</span>
             </button>
             <button
+              onClick={() => setShowPeopleModal(true)}
+              className="w-full text-xs text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] rounded-[6px] px-2.5 py-1.5 flex items-center gap-2.5 transition text-left"
+            >
+              <Users className="w-3.5 h-3.5 text-sky-400" />
+              <span>People &amp; Roles</span>
+            </button>
+            <button
               onClick={handleOpenDigest}
               className="w-full text-xs text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] rounded-[6px] px-2.5 py-1.5 flex items-center gap-2.5 transition text-left"
             >
@@ -738,6 +815,14 @@ export const App: React.FC = () => {
           </button>
 
           <div className="flex items-center space-x-1 flex-shrink-0 ml-1">
+            <button
+              type="button"
+              onClick={() => setShowPlanModal(true)}
+              className="px-1.5 py-0.5 rounded-[4px] bg-[#16161A] hover:bg-white/[0.08] border border-white/[0.08] font-mono text-[10px] uppercase tabular-nums text-zinc-300 transition"
+              title="Workspace plan & quotas"
+            >
+              {workspacePlan?.plan_tier || activeWorkspace?.plan_tier || 'free'}
+            </button>
             <button
               onClick={() => setShowSettingsModal(true)}
               className="p-1.5 rounded-[5px] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04] transition"
@@ -944,6 +1029,43 @@ export const App: React.FC = () => {
 
               {currentMeeting && !isLoading && (
                 <div className="py-6 space-y-8">
+                  {/* SECTION 0: MEETING BRIEF & STRUCTURED NOTES */}
+                  {currentMeeting.meeting_brief && (
+                    <div className="px-6">
+                      <div className="rounded-[8px] border border-white/[0.08] bg-white/[0.015] overflow-hidden">
+                        <div className="px-4 py-2.5 bg-[#0e0f11] border-b border-white/[0.06] flex items-center justify-between">
+                          <div className="flex items-center space-x-2">
+                            <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                            <span className="text-xs font-medium text-zinc-200">Meeting notes &amp; governance brief</span>
+                          </div>
+                          <div className="flex items-center space-x-2">
+                            <button
+                              onClick={() => {
+                                navigator.clipboard?.writeText(currentMeeting.meeting_brief?.markdown_notes || '');
+                                showNotice('success', 'Copied structured Markdown meeting notes to clipboard.');
+                              }}
+                              className="px-2 py-0.5 text-[11px] font-mono text-zinc-400 hover:text-zinc-100 bg-white/[0.04] hover:bg-white/[0.08] rounded-[4px] flex items-center space-x-1 transition"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>Copy MD</span>
+                            </button>
+                            <button
+                              onClick={() => setShowBriefNotes((v) => !v)}
+                              className="px-2 py-0.5 text-[11px] font-mono text-zinc-400 hover:text-zinc-100 bg-white/[0.04] rounded-[4px]"
+                            >
+                              {showBriefNotes ? 'Hide' : 'Show'}
+                            </button>
+                          </div>
+                        </div>
+                        {showBriefNotes && (
+                          <div className="px-4 py-3 text-xs text-zinc-300 leading-relaxed">
+                            {currentMeeting.meeting_brief.executive_summary}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {/* SECTION 1: CONFLICT RESOLUTION DIFF CARDS */}
                   {currentMeeting.conflicts && currentMeeting.conflicts.length > 0 && (
                     <div className="px-6 space-y-3">
@@ -966,6 +1088,124 @@ export const App: React.FC = () => {
                             onHoverTurn={(idx) => setActiveTurnIndex(idx)}
                           />
                         ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SECTION 1.5: OPEN DECISIONS ("DECISIONS TO BE MADE") */}
+                  {currentMeeting.open_decisions && currentMeeting.open_decisions.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="px-6 flex items-center space-x-2">
+                        <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+                        <h3 className="text-xs font-medium text-amber-300">
+                          Decisions to be made (open)
+                        </h3>
+                        <span className="font-mono text-[10px] tabular-nums text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[4px]">
+                          {currentMeeting.open_decisions.filter((o) => o.status === 'OPEN').length} open
+                        </span>
+                      </div>
+
+                      <div className="border-y border-white/[0.06] divide-y divide-white/[0.06] bg-white/[0.01]">
+                        {currentMeeting.open_decisions.map((od) => {
+                          const isRatifying = resolvingOpenId === od.id;
+                          return (
+                            <div
+                              key={od.id}
+                              onMouseEnter={() => {
+                                const targetTurn = findMatchingTurnIndex(
+                                  {
+                                    turn_index: od.turn_index,
+                                    verbatim_quote: od.verbatim_quote,
+                                    speaker: od.raised_by,
+                                  },
+                                  currentMeeting.turns
+                                );
+                                setActiveTurnIndex(targetTurn);
+                              }}
+                              onMouseLeave={() => setActiveTurnIndex(null)}
+                              className={`px-6 py-3.5 space-y-2 hover:bg-[#1a1b1e] transition-colors ${
+                                od.status !== 'OPEN' ? 'opacity-50' : ''
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-4">
+                                <div className="space-y-1 flex-1 min-w-0">
+                                  <div className="flex items-center flex-wrap gap-2">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                                    <span className="font-medium text-[13.5px] text-zinc-100">{od.question}</span>
+                                    <span className="font-mono text-[10px] lowercase text-zinc-400 bg-white/[0.03] border border-white/[0.06] px-1.5 py-0.5 rounded-[4px]">
+                                      {od.topic.toLowerCase()}
+                                    </span>
+                                    {od.status !== 'OPEN' && (
+                                      <span className="font-mono text-[10px] lowercase text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-[4px]">
+                                        {od.status.toLowerCase()}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center flex-wrap gap-2 text-xs text-zinc-500 font-mono">
+                                    <span>Raised by {od.raised_by}</span>
+                                    {od.suggested_owner && (
+                                      <>
+                                        <span>·</span>
+                                        <span className="text-sky-400/90">Suggested owner: {od.suggested_owner}</span>
+                                      </>
+                                    )}
+                                    {od.options_discussed && od.options_discussed.length > 0 && (
+                                      <>
+                                        <span>·</span>
+                                        <span className="text-zinc-400">Options: {od.options_discussed.join(' vs ')}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {od.status === 'OPEN' && !isRatifying && (
+                                  <div className="flex items-center space-x-1.5 shrink-0">
+                                    <button
+                                      onClick={() => handleResolveOpenDecision(od.id, 'DEFER')}
+                                      className="px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200 bg-white/[0.04] hover:bg-white/[0.08] rounded-[5px]"
+                                    >
+                                      Defer
+                                    </button>
+                                    <button
+                                      onClick={() => {
+                                        setResolvingOpenId(od.id);
+                                        setOpenDecisionDraft('');
+                                      }}
+                                      className="px-2.5 py-1 text-[11px] bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-[5px] font-medium"
+                                    >
+                                      Ratify decision
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {isRatifying && (
+                                <div className="pt-1 flex items-center space-x-2">
+                                  <input
+                                    type="text"
+                                    value={openDecisionDraft}
+                                    onChange={(e) => setOpenDecisionDraft(e.target.value)}
+                                    placeholder="Enter canonical decision (e.g., We will standardize on GraphQL)..."
+                                    className="flex-1 bg-[#121314] border border-white/[0.15] rounded-[5px] px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+                                  />
+                                  <button
+                                    onClick={() => setResolvingOpenId(null)}
+                                    className="px-2.5 py-1.5 text-xs text-zinc-400 bg-white/[0.04] rounded-[5px]"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    disabled={!openDecisionDraft.trim()}
+                                    onClick={() => handleResolveOpenDecision(od.id, 'RESOLVE', openDecisionDraft.trim())}
+                                    className="px-3 py-1.5 text-xs bg-zinc-100 hover:bg-white text-zinc-950 rounded-[5px] font-medium disabled:opacity-40"
+                                  >
+                                    Ratify &amp; Audit
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -1189,6 +1429,7 @@ export const App: React.FC = () => {
             const found = res.workspaces.find((w: any) => w.id === wsId);
             if (found) setActiveWorkspace(found);
             refreshMeetings();
+            loadWorkspacePlan();
             showNotice('success', `Switched workspace to ${found?.name || wsId}`);
             setShowAuthModal(false);
           }}
@@ -1202,8 +1443,10 @@ export const App: React.FC = () => {
       {showIngestModal && (
         <IngestModal
           onClose={() => setShowIngestModal(false)}
+          onOpenPlan={() => setShowPlanModal(true)}
           onIngestSuccess={(meetingId) => {
             refreshMeetings(meetingId);
+            loadWorkspacePlan();
             showNotice('success', 'Transcript ingested! Cross-meeting audit completed.');
           }}
         />
@@ -1229,12 +1472,30 @@ export const App: React.FC = () => {
         />
       )}
 
+      {showPeopleModal && (
+        <PeopleRolesModal onClose={() => setShowPeopleModal(false)} />
+      )}
+
       {showSettingsModal && (
         <SettingsModal
           onClose={() => setShowSettingsModal(false)}
+          onOpenPlan={() => setShowPlanModal(true)}
           onSaved={() => {
             loadConfig();
+            loadWorkspacePlan();
             showNotice('success', 'Credentials and configuration synchronized!');
+          }}
+        />
+      )}
+
+      {showPlanModal && (
+        <PlanModal
+          plan={workspacePlan}
+          onClose={() => setShowPlanModal(false)}
+          onPlanUpdated={(updated) => {
+            setWorkspacePlan(updated);
+            loadConfig();
+            showNotice('success', `Workspace plan updated to ${updated.display_name}.`);
           }}
         />
       )}
@@ -1249,6 +1510,7 @@ export const App: React.FC = () => {
         onOpenLiveListener={() => setShowLiveListenerModal(true)}
         onOpenLedger={() => setShowLedgerModal(true)}
         onOpenLineage={() => setShowActionLineageModal(true)}
+        onOpenPeople={() => setShowPeopleModal(true)}
         onOpenFullTranscript={() => setShowFullTranscriptModal(true)}
         onOpenDigest={handleOpenDigest}
         onOpenSettings={() => setShowSettingsModal(true)}

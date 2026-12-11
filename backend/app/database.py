@@ -234,11 +234,57 @@ class Database:
             )
             """)
 
-            # Column migrations for workspaces biometric policy
+            # 13. Monthly Workspace Quota & Usage Accounting
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS workspace_usage (
+                workspace_id TEXT NOT NULL,
+                month_key TEXT NOT NULL,
+                audio_seconds_used REAL NOT NULL DEFAULT 0.0,
+                meetings_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (workspace_id, month_key)
+            )
+            """)
+
+            # 14. Authoritative Signed Plan Entitlements & Billing Audit Log
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS workspace_entitlements (
+                workspace_id TEXT PRIMARY KEY,
+                plan_tier TEXT NOT NULL DEFAULT 'free',
+                entitlement_role TEXT NOT NULL DEFAULT 'tier_free',
+                billing_provider TEXT NOT NULL DEFAULT 'free',
+                external_subscription_id TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                expires_at TEXT DEFAULT '',
+                entitlement_sig TEXT NOT NULL,
+                granted_by TEXT DEFAULT 'system',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
+
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS billing_audit_events (
+                event_id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                from_tier TEXT,
+                to_tier TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                metadata_json TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
+
+            # Column migrations for workspaces biometric policy, plan tier & BYOK credentials
             cursor.execute("PRAGMA table_info(workspaces)")
             ws_cols = [row["name"] for row in cursor.fetchall()]
             if ws_cols and "voiceprints_enabled" not in ws_cols:
                 cursor.execute("ALTER TABLE workspaces ADD COLUMN voiceprints_enabled INTEGER DEFAULT 1")
+            if ws_cols and "plan_tier" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN plan_tier TEXT DEFAULT 'free'")
+            if ws_cols and "custom_gemini_key" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN custom_gemini_key TEXT")
+            if ws_cols and "digest_webhook_url" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN digest_webhook_url TEXT")
 
             # Column migrations for existing tables if workspace_id column doesn't exist
             tables = ['meetings', 'decisions', 'action_items', 'conflicts', 'action_history']
@@ -257,6 +303,56 @@ class Database:
                 cursor.execute("ALTER TABLE action_items ADD COLUMN parent_action_id TEXT")
             if "closed_in_meeting_id" not in ai_cols:
                 cursor.execute("ALTER TABLE action_items ADD COLUMN closed_in_meeting_id TEXT")
+
+            # Column migrations for conflicts & meetings
+            cursor.execute("PRAGMA table_info(conflicts)")
+            conf_cols = [row["name"] for row in cursor.fetchall()]
+            if conf_cols and "candidate_statement" not in conf_cols:
+                cursor.execute("ALTER TABLE conflicts ADD COLUMN candidate_statement TEXT")
+            if conf_cols and "owner_note" not in conf_cols:
+                cursor.execute("ALTER TABLE conflicts ADD COLUMN owner_note TEXT")
+
+            cursor.execute("PRAGMA table_info(meetings)")
+            m_cols = [row["name"] for row in cursor.fetchall()]
+            if m_cols and "brief_json" not in m_cols:
+                cursor.execute("ALTER TABLE meetings ADD COLUMN brief_json TEXT")
+
+            # 15. Workspace People, Roles & Domain Ownership
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS workspace_people (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT 'ws_default',
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'Contributor',
+                authority_level TEXT NOT NULL DEFAULT 'member',
+                owned_domains_json TEXT NOT NULL DEFAULT '[]',
+                last_seen_meeting_id TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(workspace_id, name)
+            )
+            """)
+
+            # 16. Open Decisions ("Decisions to Be Made" extracted from meetings)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS open_decisions (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT 'ws_default',
+                meeting_id TEXT NOT NULL,
+                question TEXT NOT NULL,
+                topic TEXT NOT NULL DEFAULT 'Operations & Strategy',
+                options_json TEXT NOT NULL DEFAULT '[]',
+                raised_by TEXT NOT NULL,
+                suggested_owner TEXT,
+                urgency TEXT NOT NULL DEFAULT 'medium',
+                turn_index INTEGER NOT NULL DEFAULT 0,
+                verbatim_quote TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'OPEN',
+                resolved_decision_id TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (meeting_id) REFERENCES meetings (id)
+            )
+            """)
 
             # Seed default demo account & workspace
             cursor.execute("SELECT id FROM users WHERE email = 'demo@syncstate.io'")
@@ -335,8 +431,22 @@ class Database:
             conn.commit()
             return {
                 "user": {"id": user_id, "email": email.lower(), "name": name},
-                "active_workspace": {"id": ws_id, "name": org_name, "slug": ws_slug, "role": "admin"},
-                "workspaces": [{"id": ws_id, "name": org_name, "slug": ws_slug, "role": "admin"}]
+                "active_workspace": {
+                    "id": ws_id,
+                    "name": org_name,
+                    "slug": ws_slug,
+                    "role": "admin",
+                    "plan_tier": "free",
+                    "entitlement_role": "tier_free",
+                },
+                "workspaces": [{
+                    "id": ws_id,
+                    "name": org_name,
+                    "slug": ws_slug,
+                    "role": "admin",
+                    "plan_tier": "free",
+                    "entitlement_role": "tier_free",
+                }],
             }
 
     def verify_user(self, email: str, password: str) -> Optional[Dict[str, Any]]:
@@ -352,7 +462,14 @@ class Database:
 
             # Get user's workspaces
             workspaces = self.get_user_workspaces(user_data["id"])
-            active_ws = workspaces[0] if workspaces else {"id": "ws_default", "name": "Default Workspace", "slug": "default", "role": "admin"}
+            active_ws = workspaces[0] if workspaces else {
+                "id": "ws_default",
+                "name": "Default Workspace",
+                "slug": "default",
+                "role": "admin",
+                "plan_tier": "free",
+                "entitlement_role": "tier_free",
+            }
 
             return {
                 "user": {"id": user_data["id"], "email": user_data["email"], "name": user_data["name"]},
@@ -369,7 +486,14 @@ class Database:
                 return None
             user_data = dict(row)
             workspaces = self.get_user_workspaces(user_id)
-            active_ws = workspaces[0] if workspaces else {"id": "ws_default", "name": "Default Workspace", "slug": "default", "role": "admin"}
+            active_ws = workspaces[0] if workspaces else {
+                "id": "ws_default",
+                "name": "Default Workspace",
+                "slug": "default",
+                "role": "admin",
+                "plan_tier": "free",
+                "entitlement_role": "tier_free",
+            }
             return {
                 "user": user_data,
                 "active_workspace": active_ws,
@@ -386,24 +510,55 @@ class Database:
             WHERE wm.user_id = ?
             ORDER BY w.created_at ASC
             """, (user_id,))
-            return [dict(r) for r in cursor.fetchall()]
+            rows = [dict(r) for r in cursor.fetchall()]
+
+        for r in rows:
+            plan_info = self.get_workspace_plan_and_usage(r["id"])
+            r["plan_tier"] = plan_info["plan_tier"]
+            r["entitlement_role"] = plan_info["entitlement_role"]
+        return rows
 
     def create_workspace(self, name: str, user_id: str) -> Dict[str, Any]:
+        from app.plans import get_plan_limits
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM workspaces WHERE owner_id = ?", (user_id,))
+            owned_ids = [r["id"] for r in cursor.fetchall()]
+
+        highest_tier = "free"
+        for ows_id in owned_ids:
+            t = self.get_workspace_plan_and_usage(ows_id)["plan_tier"]
+            if t == "max":
+                highest_tier = "max"
+            elif t == "pro" and highest_tier != "max":
+                highest_tier = "pro"
+        max_allowed = get_plan_limits(highest_tier).max_workspaces_owned
+        if len(owned_ids) >= max_allowed:
+            raise ValueError(f"Current plan allows up to {max_allowed} owned workspace(s). Upgrade to Pro or Max to create more.")
+
         with self.get_connection() as conn:
             cursor = conn.cursor()
             ws_slug = "".join(c for c in name.lower().replace(" ", "-") if c.isalnum() or c == '-') or "workspace"
             ws_slug = f"{ws_slug}-{uuid.uuid4().hex[:4]}"
             ws_id = f"ws_{uuid.uuid4().hex[:8]}"
             cursor.execute("""
-            INSERT INTO workspaces (id, name, slug, owner_id)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO workspaces (id, name, slug, owner_id, plan_tier)
+            VALUES (?, ?, ?, ?, 'free')
             """, (ws_id, name, ws_slug, user_id))
             cursor.execute("""
             INSERT INTO workspace_members (workspace_id, user_id, role)
             VALUES (?, ?, ?)
             """, (ws_id, user_id, "admin"))
             conn.commit()
-            return {"id": ws_id, "name": name, "slug": ws_slug, "role": "admin"}
+            return {
+                "id": ws_id,
+                "name": name,
+                "slug": ws_slug,
+                "role": "admin",
+                "plan_tier": "free",
+                "entitlement_role": "tier_free",
+            }
 
     def user_has_workspace_access(self, user_id: str, workspace_id: str) -> bool:
         with self.get_connection() as conn:
@@ -414,10 +569,20 @@ class Database:
             )
             return cursor.fetchone() is not None
 
+    def user_is_workspace_admin(self, user_id: str, workspace_id: str) -> bool:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT role FROM workspace_members WHERE user_id = ? AND workspace_id = ?",
+                (user_id, workspace_id),
+            )
+            row = cursor.fetchone()
+            return bool(row and (row["role"] or "").lower() in ("admin", "owner"))
+
     def reset_workspace_data(self, workspace_id: str) -> None:
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "ingest_jobs", "meetings"):
+            for tbl in ("conflicts", "open_decisions", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "workspace_people", "ingest_jobs", "meetings"):
                 cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (workspace_id,))
             conn.commit()
 
@@ -427,7 +592,7 @@ class Database:
             cursor.execute("SELECT id FROM workspaces WHERE owner_id = ?", (user_id,))
             owned_ws_ids = [r["id"] for r in cursor.fetchall()]
             for ws_id in owned_ws_ids:
-                for tbl in ("conflicts", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "ingest_jobs", "meetings"):
+                for tbl in ("conflicts", "open_decisions", "action_history", "action_items", "decisions", "meeting_speaker_clusters", "speaker_profile_sources", "speaker_profiles", "workspace_people", "ingest_jobs", "workspace_usage", "workspace_entitlements", "billing_audit_events", "meetings"):
                     cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspaces WHERE id = ?", (ws_id,))
@@ -480,6 +645,7 @@ class Database:
                 return None
             data = dict(row)
             data["turns"] = json.loads(data["turns_json"])
+            data["brief"] = json.loads(data["brief_json"]) if data.get("brief_json") else None
             return data
 
     def list_meetings(self, workspace_id: str = "ws_default") -> List[Dict[str, Any]]:
@@ -539,6 +705,7 @@ class Database:
                     )
 
             cursor.execute("DELETE FROM meeting_speaker_clusters WHERE meeting_id = ?", (meeting_id,))
+            cursor.execute("DELETE FROM open_decisions WHERE meeting_id = ?", (meeting_id,))
             cursor.execute("DELETE FROM action_history WHERE meeting_id = ?", (meeting_id,))
             cursor.execute("DELETE FROM action_items WHERE meeting_id = ?", (meeting_id,))
             cursor.execute("DELETE FROM decisions WHERE meeting_id = ?", (meeting_id,))
@@ -594,17 +761,26 @@ class Database:
                 results.append(item)
             return results
 
-    def update_decision_status(self, decision_id: str, status: str, superseded_by_id: Optional[str] = None, statement: Optional[str] = None):
+    def update_decision_status(
+        self,
+        decision_id: str,
+        status: str,
+        superseded_by_id: Optional[str] = None,
+        statement: Optional[str] = None,
+        embedding: Optional[List[float]] = None,
+    ):
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            if statement:
-                cursor.execute("""
-                UPDATE decisions SET status = ?, superseded_by_id = ?, statement = ? WHERE id = ?
-                """, (status, superseded_by_id, statement, decision_id))
-            else:
-                cursor.execute("""
-                UPDATE decisions SET status = ?, superseded_by_id = ? WHERE id = ?
-                """, (status, superseded_by_id, decision_id))
+            fields = ["status = ?", "superseded_by_id = ?"]
+            params: List[Any] = [status, superseded_by_id]
+            if statement is not None:
+                fields.append("statement = ?")
+                params.append(statement)
+            if embedding is not None:
+                fields.append("embedding_json = ?")
+                params.append(json.dumps(embedding))
+            params.append(decision_id)
+            cursor.execute(f"UPDATE decisions SET {', '.join(fields)} WHERE id = ?", params)
             conn.commit()
 
     # --- Action Items & Cross-Meeting Lineage ---
@@ -990,12 +1166,13 @@ class Database:
                 INSERT OR REPLACE INTO conflicts (
                     id, workspace_id, meeting_id, candidate_decision_id, historical_decision_id,
                     historical_meeting_title, historical_statement, historical_quote,
-                    candidate_quote, conflict_type, reasoning, confidence, resolved, resolution_choice
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    candidate_quote, candidate_statement, owner_note, conflict_type, reasoning, confidence, resolved, resolution_choice
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     c["id"], workspace_id, c.get("meeting_id"), c["candidate_decision_id"], c["historical_decision_id"],
                     c["historical_meeting_title"], c["historical_statement"], c["historical_quote"],
-                    c["candidate_quote"], c["conflict_type"], c["reasoning"], c["confidence"],
+                    c["candidate_quote"], c.get("candidate_statement"), c.get("owner_note"),
+                    c["conflict_type"], c["reasoning"], c["confidence"],
                     1 if c.get("resolved", False) else 0, c.get("resolution_choice")
                 ))
             conn.commit()
@@ -1007,13 +1184,41 @@ class Database:
             rows = cursor.fetchall()
             return [{**dict(r), "resolved": bool(r["resolved"])} for r in rows]
 
-    def resolve_conflict(self, conflict_id: str, choice: str):
+    def resolve_conflict(self, conflict_id: str, choice: str, candidate_quote: Optional[str] = None, candidate_statement: Optional[str] = None):
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-            UPDATE conflicts SET resolved = 1, resolution_choice = ? WHERE id = ?
-            """, (choice, conflict_id))
+            fields = ["resolved = 1", "resolution_choice = ?"]
+            params: List[Any] = [choice]
+            if candidate_quote is not None:
+                fields.append("candidate_quote = ?")
+                params.append(candidate_quote)
+            if candidate_statement is not None:
+                fields.append("candidate_statement = ?")
+                params.append(candidate_statement)
+            params.append(conflict_id)
+            cursor.execute(f"UPDATE conflicts SET {', '.join(fields)} WHERE id = ?", params)
             conn.commit()
+
+    def replace_meeting_action_conflicts(
+        self,
+        meeting_id: str,
+        workspace_id: str,
+        new_conflicts: List[Dict[str, Any]],
+    ) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                DELETE FROM conflicts
+                WHERE meeting_id = ? AND workspace_id = ?
+                  AND conflict_type IN ('DEPENDENCY_DEADLOCK', 'OWNER_DISPUTE')
+                  AND resolved = 0
+                """,
+                (meeting_id, workspace_id),
+            )
+            conn.commit()
+        if new_conflicts:
+            self.save_conflicts(new_conflicts, workspace_id=workspace_id)
 
     # --- Speaker Voiceprints & Acoustic Diarization Clusters ---
     def get_speaker_profiles(self, workspace_id: str = "ws_default") -> List[Dict[str, Any]]:
@@ -1358,5 +1563,587 @@ class Database:
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    # --- Signed Role Entitlements, Quotas & Billing Audit ---
+    def _current_month_key(self) -> str:
+        return datetime.utcnow().strftime("%Y-%m")
+
+    def workspace_exists(self, workspace_id: str) -> bool:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,))
+            return cursor.fetchone() is not None
+
+    def get_workspace_plan_and_usage(self, workspace_id: str) -> Dict[str, Any]:
+        from app.plans import get_plan_limits
+        from app.security import verify_workspace_entitlement_sig
+
+        month_key = self._current_month_key()
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COALESCE(plan_tier, 'free') AS plan_tier, digest_webhook_url FROM workspaces WHERE id = ?",
+                (workspace_id,),
+            )
+            ws_row = cursor.fetchone()
+            raw_ws_tier = (ws_row["plan_tier"] if ws_row and ws_row["plan_tier"] else "free").lower()
+            webhook_url = ws_row["digest_webhook_url"] if ws_row else None
+
+            cursor.execute(
+                """
+                SELECT plan_tier, entitlement_role, billing_provider, external_subscription_id,
+                       status, expires_at, entitlement_sig
+                FROM workspace_entitlements
+                WHERE workspace_id = ?
+                """,
+                (workspace_id,),
+            )
+            ent = cursor.fetchone()
+
+            effective_tier = "free"
+            entitlement_status = "free"
+            billing_provider = "free"
+            expires_at = None
+
+            if ent and (ent["plan_tier"] or "free").lower() in ("pro", "max"):
+                cand_tier = (ent["plan_tier"] or "free").lower()
+                cand_role = ent["entitlement_role"] or get_plan_limits(cand_tier).role
+                sub_id = ent["external_subscription_id"] or ""
+                exp_str = ent["expires_at"] or ""
+                sig = ent["entitlement_sig"] or ""
+                billing_provider = ent["billing_provider"] or "stripe"
+                expires_at = exp_str or None
+
+                sig_ok = (
+                    ent["status"] == "active"
+                    and raw_ws_tier == cand_tier
+                    and verify_workspace_entitlement_sig(
+                        workspace_id=workspace_id,
+                        plan_tier=cand_tier,
+                        entitlement_role=cand_role,
+                        subscription_id=sub_id,
+                        expires_at=exp_str,
+                        signature=sig,
+                    )
+                )
+                if not sig_ok:
+                    effective_tier = "free"
+                    entitlement_status = "invalid_signature"
+                elif exp_str:
+                    try:
+                        exp_dt = datetime.fromisoformat(exp_str.replace("Z", "+00:00"))
+                        now_dt = datetime.now(exp_dt.tzinfo) if exp_dt.tzinfo else datetime.utcnow()
+                        if exp_dt <= now_dt:
+                            effective_tier = "free"
+                            entitlement_status = "expired"
+                        else:
+                            effective_tier = cand_tier
+                            entitlement_status = "active"
+                    except Exception:
+                        effective_tier = "free"
+                        entitlement_status = "expired"
+                else:
+                    effective_tier = cand_tier
+                    entitlement_status = "active"
+            elif raw_ws_tier in ("pro", "max"):
+                # Unverified workspace tier without signed entitlement fails closed to Free
+                effective_tier = "free"
+                entitlement_status = "invalid_signature"
+
+            cursor.execute(
+                "SELECT audio_seconds_used, meetings_count FROM workspace_usage WHERE workspace_id = ? AND month_key = ?",
+                (workspace_id, month_key),
+            )
+            u_row = cursor.fetchone()
+            audio_sec = float(u_row["audio_seconds_used"]) if u_row else 0.0
+            meetings_cnt = int(u_row["meetings_count"]) if u_row else 0
+
+            cursor.execute(
+                "SELECT COUNT(*) AS cnt FROM speaker_profiles WHERE workspace_id = ?",
+                (workspace_id,),
+            )
+            vp_cnt = int(cursor.fetchone()["cnt"] or 0)
+
+            limits = get_plan_limits(effective_tier)
+            return {
+                "workspace_id": workspace_id,
+                "plan_tier": limits.tier,
+                "entitlement_role": limits.role,
+                "entitlement_status": entitlement_status,
+                "billing_provider": billing_provider,
+                "expires_at": expires_at,
+                "audio_seconds_used": audio_sec,
+                "audio_minutes_used_this_month": round(audio_sec / 60.0, 2),
+                "meetings_this_month": meetings_cnt,
+                "voiceprints_used": vp_cnt,
+                "digest_webhook_url": webhook_url,
+            }
+
+    def grant_workspace_entitlement(
+        self,
+        workspace_id: str,
+        plan_tier: str,
+        actor: str,
+        billing_provider: str = "free",
+        subscription_id: str = "",
+        expires_at: str = "",
+        event_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Atomically issue or revoke a signed plan role entitlement with replay-safe audit logging."""
+        from app.plans import get_plan_limits
+        from app.security import sign_workspace_entitlement
+
+        limits = get_plan_limits(plan_tier)
+        clean_tier = limits.tier
+        role = limits.role
+        sub_val = (subscription_id or "").strip()
+        exp_val = (expires_at or "").strip()
+        sig = sign_workspace_entitlement(workspace_id, clean_tier, role, sub_val, exp_val)
+        evt = event_id or f"evt_{uuid.uuid4().hex[:12]}"
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            if event_id:
+                cursor.execute("SELECT 1 FROM billing_audit_events WHERE event_id = ?", (event_id,))
+                if cursor.fetchone():
+                    return {"duplicate": True, "workspace_id": workspace_id, "plan_tier": clean_tier}
+
+            cursor.execute("SELECT COALESCE(plan_tier, 'free') AS plan_tier FROM workspaces WHERE id = ?", (workspace_id,))
+            prev_row = cursor.fetchone()
+            if not prev_row:
+                raise ValueError(f"Workspace '{workspace_id}' not found.")
+            prev_tier = (prev_row["plan_tier"] or "free").lower()
+
+            cursor.execute(
+                "UPDATE workspaces SET plan_tier = ? WHERE id = ?",
+                (clean_tier, workspace_id),
+            )
+            cursor.execute(
+                """
+                INSERT INTO workspace_entitlements (
+                    workspace_id, plan_tier, entitlement_role, billing_provider,
+                    external_subscription_id, status, expires_at, entitlement_sig, granted_by, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(workspace_id) DO UPDATE SET
+                    plan_tier = excluded.plan_tier,
+                    entitlement_role = excluded.entitlement_role,
+                    billing_provider = excluded.billing_provider,
+                    external_subscription_id = excluded.external_subscription_id,
+                    status = 'active',
+                    expires_at = excluded.expires_at,
+                    entitlement_sig = excluded.entitlement_sig,
+                    granted_by = excluded.granted_by,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (workspace_id, clean_tier, role, billing_provider, sub_val, exp_val, sig, actor),
+            )
+            cursor.execute(
+                """
+                INSERT INTO billing_audit_events (event_id, workspace_id, action, from_tier, to_tier, actor, metadata_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (evt, workspace_id, f"set_tier_{clean_tier}", prev_tier, clean_tier, actor, json.dumps(metadata or {})),
+            )
+            conn.commit()
+        return {"duplicate": False, "workspace_id": workspace_id, "plan_tier": clean_tier, "entitlement_role": role}
+
+    def downgrade_workspace_to_free(self, workspace_id: str, actor: str, reason: str = "user_downgrade") -> Dict[str, Any]:
+        return self.grant_workspace_entitlement(
+            workspace_id=workspace_id,
+            plan_tier="free",
+            actor=actor,
+            billing_provider="free",
+            subscription_id="",
+            expires_at="",
+            metadata={"reason": reason},
+        )
+
+    def set_workspace_credentials(
+        self,
+        workspace_id: str,
+        digest_webhook_url: Optional[str] = None,
+    ) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            if digest_webhook_url is not None:
+                cursor.execute(
+                    "UPDATE workspaces SET digest_webhook_url = ? WHERE id = ?",
+                    (digest_webhook_url.strip() or None, workspace_id),
+                )
+            conn.commit()
+
+    def record_workspace_usage(self, workspace_id: str, audio_seconds: float = 0.0, meetings_delta: int = 0) -> None:
+        month_key = self._current_month_key()
+        sec = max(0.0, float(audio_seconds))
+        m_inc = max(0, int(meetings_delta))
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO workspace_usage (workspace_id, month_key, audio_seconds_used, meetings_count)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(workspace_id, month_key) DO UPDATE SET
+                    audio_seconds_used = audio_seconds_used + excluded.audio_seconds_used,
+                    meetings_count = meetings_count + excluded.meetings_count
+                """,
+                (workspace_id, month_key, sec, m_inc),
+            )
+            conn.commit()
+
+    # --- Open Decisions & Structured Meeting Brief ---
+    def save_meeting_brief(self, meeting_id: str, brief: Dict[str, Any], workspace_id: str = "ws_default") -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE meetings SET brief_json = ? WHERE id = ? AND workspace_id = ?",
+                (json.dumps(brief), meeting_id, workspace_id),
+            )
+            conn.commit()
+
+    def save_open_decisions(self, open_decisions: List[Dict[str, Any]], workspace_id: str = "ws_default") -> None:
+        if not open_decisions:
+            return
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            for od in open_decisions:
+                cursor.execute(
+                    """
+                    INSERT OR REPLACE INTO open_decisions (
+                        id, workspace_id, meeting_id, question, topic, options_json,
+                        raised_by, suggested_owner, urgency, turn_index, verbatim_quote,
+                        status, resolved_decision_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        od["id"],
+                        workspace_id,
+                        od["meeting_id"],
+                        od["question"],
+                        od.get("topic", "Operations & Strategy"),
+                        json.dumps(od.get("options_discussed") or []),
+                        od.get("raised_by", "Team Member"),
+                        od.get("suggested_owner"),
+                        od.get("urgency", "medium"),
+                        int(od.get("turn_index", 0)),
+                        od.get("verbatim_quote", ""),
+                        od.get("status", "OPEN"),
+                        od.get("resolved_decision_id"),
+                    ),
+                )
+            conn.commit()
+
+    def get_open_decisions_by_meeting(self, meeting_id: str) -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM open_decisions WHERE meeting_id = ? ORDER BY turn_index ASC", (meeting_id,))
+            rows = cursor.fetchall()
+            results = []
+            for r in rows:
+                d = dict(r)
+                d["options_discussed"] = json.loads(d.pop("options_json", "[]") or "[]")
+                results.append(d)
+            return results
+
+    def get_open_decision(self, open_decision_id: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM open_decisions WHERE id = ?", (open_decision_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["options_discussed"] = json.loads(d.pop("options_json", "[]") or "[]")
+            return d
+
+    def resolve_open_decision(
+        self,
+        open_decision_id: str,
+        status: str,
+        resolved_decision_id: Optional[str] = None,
+    ) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE open_decisions SET status = ?, resolved_decision_id = ? WHERE id = ?",
+                (status, resolved_decision_id, open_decision_id),
+            )
+            conn.commit()
+
+    # --- People, Roles & Domain Ownership ---
+    @staticmethod
+    def parse_speaker_identity(raw_speaker: str) -> tuple[str, Optional[str]]:
+        clean = (raw_speaker or "").strip()
+        if not clean:
+            return "", None
+        if "(" in clean and clean.endswith(")"):
+            idx = clean.rfind("(")
+            name = clean[:idx].strip()
+            role = clean[idx + 1 : -1].strip()
+            return name, (role or None)
+        return clean, None
+
+    @staticmethod
+    def _is_placeholder_person(name: str) -> bool:
+        low = (name or "").strip().lower()
+        if not low or low in {"speaker", "unknown", "engineering", "team", "team member", "participant", "user", "guest", "meeting audio"}:
+            return True
+        if low.startswith("speaker ") or low.startswith("participant "):
+            return True
+        return False
+
+    @staticmethod
+    def _infer_authority_from_role(role: Optional[str]) -> str:
+        r = (role or "").lower()
+        if any(k in r for k in ("lead", "architect", "manager", "director", "head", "principal", "vp", "cto", "founder")):
+            return "lead"
+        if any(k in r for k in ("owner", "senior", "staff")):
+            return "owner"
+        return "member"
+
+    def upsert_person_profile(
+        self,
+        workspace_id: str,
+        name: str,
+        role: Optional[str] = None,
+        domains: Optional[List[str]] = None,
+        authority_level: Optional[str] = None,
+        meeting_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        clean_name, parsed_role = self.parse_speaker_identity(name)
+        if self._is_placeholder_person(clean_name):
+            return None
+
+        effective_role = (role or parsed_role or "").strip()
+        incoming_domains = [d.strip() for d in (domains or []) if isinstance(d, str) and d.strip()]
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM workspace_people WHERE workspace_id = ? AND lower(name) = lower(?)",
+                (workspace_id, clean_name),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                row_d = dict(existing)
+                merged_domains = json.loads(row_d["owned_domains_json"] or "[]")
+                seen_lower = {d.lower() for d in merged_domains}
+                for d in incoming_domains:
+                    if d.lower() not in seen_lower:
+                        merged_domains.append(d)
+                        seen_lower.add(d.lower())
+
+                final_role = effective_role if (effective_role and (row_d["role"] in ("", "Contributor") or len(effective_role) >= len(row_d["role"]))) else row_d["role"]
+                final_auth = authority_level or (
+                    self._infer_authority_from_role(final_role)
+                    if effective_role and row_d["authority_level"] == "member"
+                    else row_d["authority_level"]
+                )
+                cursor.execute(
+                    """
+                    UPDATE workspace_people
+                    SET role = ?, authority_level = ?, owned_domains_json = ?,
+                        last_seen_meeting_id = COALESCE(?, last_seen_meeting_id),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (final_role or "Contributor", final_auth, json.dumps(merged_domains), meeting_id, row_d["id"]),
+                )
+                conn.commit()
+                return {
+                    "id": row_d["id"],
+                    "workspace_id": workspace_id,
+                    "name": row_d["name"],
+                    "role": final_role or "Contributor",
+                    "authority_level": final_auth,
+                    "owned_domains": merged_domains,
+                    "last_seen_meeting_id": meeting_id or row_d["last_seen_meeting_id"],
+                }
+
+            pid = f"ppl_{uuid.uuid4().hex[:8]}"
+            final_role = effective_role or "Contributor"
+            final_auth = authority_level or self._infer_authority_from_role(final_role)
+            cursor.execute(
+                """
+                INSERT INTO workspace_people (
+                    id, workspace_id, name, role, authority_level, owned_domains_json, last_seen_meeting_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (pid, workspace_id, clean_name, final_role, final_auth, json.dumps(incoming_domains), meeting_id),
+            )
+            conn.commit()
+            return {
+                "id": pid,
+                "workspace_id": workspace_id,
+                "name": clean_name,
+                "role": final_role,
+                "authority_level": final_auth,
+                "owned_domains": incoming_domains,
+                "last_seen_meeting_id": meeting_id,
+            }
+
+    def get_workspace_people(self, workspace_id: str = "ws_default") -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM workspace_people WHERE workspace_id = ? ORDER BY name ASC",
+                (workspace_id,),
+            )
+            people_rows = [dict(r) for r in cursor.fetchall()]
+
+            cursor.execute(
+                "SELECT speaker FROM decisions WHERE workspace_id = ? AND status = 'ACTIVE'",
+                (workspace_id,),
+            )
+            decision_speakers = [r["speaker"] for r in cursor.fetchall()]
+
+            cursor.execute(
+                "SELECT assignee, status FROM action_items WHERE workspace_id = ?",
+                (workspace_id,),
+            )
+            action_rows = [dict(r) for r in cursor.fetchall()]
+
+            cursor.execute(
+                "SELECT name FROM speaker_profiles WHERE workspace_id = ?",
+                (workspace_id,),
+            )
+            voiceprint_names = {r["name"].strip().lower() for r in cursor.fetchall()}
+
+            results: List[Dict[str, Any]] = []
+            for p in people_rows:
+                pname = p["name"].strip()
+                pname_low = pname.lower()
+                dec_count = sum(
+                    1 for s in decision_speakers
+                    if self.parse_speaker_identity(s)[0].lower() == pname_low
+                )
+                running = sum(
+                    1 for a in action_rows
+                    if self.parse_speaker_identity(a["assignee"])[0].lower() == pname_low and (a.get("status") or "RUNNING") == "RUNNING"
+                )
+                closed = sum(
+                    1 for a in action_rows
+                    if self.parse_speaker_identity(a["assignee"])[0].lower() == pname_low and a.get("status") == "CLOSED"
+                )
+                blocked = sum(
+                    1 for a in action_rows
+                    if self.parse_speaker_identity(a["assignee"])[0].lower() == pname_low and a.get("status") == "BLOCKED"
+                )
+                results.append({
+                    "id": p["id"],
+                    "workspace_id": p["workspace_id"],
+                    "name": pname,
+                    "role": p["role"],
+                    "authority_level": p["authority_level"],
+                    "owned_domains": json.loads(p["owned_domains_json"] or "[]"),
+                    "voiceprint_enrolled": pname_low in voiceprint_names,
+                    "decisions_count": dec_count,
+                    "running_tasks_count": running,
+                    "closed_tasks_count": closed,
+                    "blocked_tasks_count": blocked,
+                    "last_seen_meeting_id": p.get("last_seen_meeting_id"),
+                    "updated_at": p.get("updated_at"),
+                })
+            return results
+
+    def update_person_profile(
+        self,
+        workspace_id: str,
+        person_id: str,
+        role: Optional[str] = None,
+        owned_domains: Optional[List[str]] = None,
+        authority_level: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM workspace_people WHERE id = ? AND workspace_id = ?",
+                (person_id, workspace_id),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            new_role = role.strip() if (role is not None and role.strip()) else row["role"]
+            new_auth = authority_level or row["authority_level"]
+            new_domains = (
+                json.dumps([d.strip() for d in owned_domains if d.strip()])
+                if owned_domains is not None
+                else row["owned_domains_json"]
+            )
+            cursor.execute(
+                """
+                UPDATE workspace_people
+                SET role = ?, authority_level = ?, owned_domains_json = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND workspace_id = ?
+                """,
+                (new_role, new_auth, new_domains, person_id, workspace_id),
+            )
+            conn.commit()
+        for p in self.get_workspace_people(workspace_id):
+            if p["id"] == person_id:
+                return p
+        return None
+
+    def merge_or_rename_person(self, workspace_id: str, old_name: str, new_name: str) -> None:
+        old_clean, _ = self.parse_speaker_identity(old_name)
+        new_clean, new_role = self.parse_speaker_identity(new_name)
+        if not new_clean or self._is_placeholder_person(new_clean):
+            return
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM workspace_people WHERE workspace_id = ? AND lower(name) = lower(?)",
+                (workspace_id, old_clean),
+            )
+            old_row = cursor.fetchone()
+            cursor.execute(
+                "SELECT * FROM workspace_people WHERE workspace_id = ? AND lower(name) = lower(?)",
+                (workspace_id, new_clean),
+            )
+            new_row = cursor.fetchone()
+            if old_row and new_row and old_row["id"] != new_row["id"]:
+                merged = json.loads(new_row["owned_domains_json"] or "[]")
+                seen = {d.lower() for d in merged}
+                for d in json.loads(old_row["owned_domains_json"] or "[]"):
+                    if d.lower() not in seen:
+                        merged.append(d)
+                        seen.add(d.lower())
+                cursor.execute(
+                    "UPDATE workspace_people SET owned_domains_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (json.dumps(merged), new_row["id"]),
+                )
+                cursor.execute("DELETE FROM workspace_people WHERE id = ?", (old_row["id"],))
+                conn.commit()
+            elif old_row and not new_row:
+                cursor.execute(
+                    "UPDATE workspace_people SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (new_clean, old_row["id"]),
+                )
+                conn.commit()
+            else:
+                conn.commit()
+                self.upsert_person_profile(workspace_id, new_clean, role=new_role)
+
+    def find_domain_owner(self, workspace_id: str, topic_or_text: str) -> Optional[Dict[str, Any]]:
+        low = (topic_or_text or "").lower()
+        if not low:
+            return None
+        people = self.get_workspace_people(workspace_id)
+        best = None
+        best_score = 0
+        for p in people:
+            score = 0
+            for dom in p.get("owned_domains", []):
+                dom_low = dom.lower()
+                if dom_low in low or any(tok in low for tok in dom_low.split() if len(tok) > 2):
+                    score += 3
+            if p.get("authority_level") == "lead":
+                score += 2
+            elif p.get("authority_level") == "owner":
+                score += 1
+            if score > best_score and score >= 3:
+                best_score = score
+                best = p
+        return best
 
 db = Database()

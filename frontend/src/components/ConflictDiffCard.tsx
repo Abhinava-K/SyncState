@@ -12,7 +12,7 @@ interface Props {
 
 export const ConflictDiffCard: React.FC<Props> = ({ conflict, turns, onResolve, onHoverTurn }) => {
   const [isEditing, setIsEditing] = useState(false);
-  const [editedText, setEditedText] = useState(conflict.candidate_quote);
+  const [editedText, setEditedText] = useState(conflict.candidate_statement || conflict.candidate_quote);
   const [isLoading, setIsLoading] = useState(false);
 
   const handleAction = async (choice: 'OVERRIDE_PAST' | 'EDIT_NEW' | 'DISMISS') => {
@@ -109,11 +109,16 @@ export const ConflictDiffCard: React.FC<Props> = ({ conflict, turns, onResolve, 
                 rows={2}
               />
             ) : (
-              <p className="font-medium text-zinc-200">{conflict.candidate_quote}</p>
+              <p className="font-medium text-zinc-200">{conflict.candidate_statement || conflict.candidate_quote}</p>
             )}
             <p className="text-zinc-500 italic border-l-2 border-rose-500/30 pl-2 text-[11px]">
               Evidence: "{conflict.candidate_quote}"
             </p>
+            {conflict.owner_note && (
+              <p className="text-[11px] font-mono text-sky-400/90 pt-0.5">
+                {conflict.owner_note}
+              </p>
+            )}
           </div>
         </div>
 

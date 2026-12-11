@@ -70,11 +70,55 @@ export interface ConflictRecord {
   historical_statement: string;
   historical_quote: string;
   candidate_quote: string;
+  candidate_statement?: string;
+  owner_note?: string;
   conflict_type: 'TIMELINE_SLIP' | 'TECH_STACK_REVERSAL' | 'POLICY_REVERSAL' | 'OWNER_DISPUTE' | 'DEPENDENCY_DEADLOCK' | 'CONTRACT_INVERSION';
   reasoning: string;
   confidence: number;
   resolved: boolean;
   resolution_choice?: 'OVERRIDE_PAST' | 'EDIT_NEW' | 'DISMISS';
+}
+
+export interface OpenDecision {
+  id: string;
+  workspace_id?: string;
+  meeting_id?: string;
+  question: string;
+  topic: string;
+  options_discussed: string[];
+  raised_by: string;
+  suggested_owner?: string | null;
+  urgency: 'low' | 'medium' | 'high';
+  turn_index: number;
+  verbatim_quote: string;
+  status: 'OPEN' | 'RESOLVED' | 'DEFERRED';
+  resolved_decision_id?: string | null;
+  created_at?: string;
+}
+
+export interface MeetingBrief {
+  executive_summary: string;
+  ratified_decisions_count: number;
+  open_decisions_count: number;
+  action_items_count: number;
+  conflicts_count: number;
+  markdown_notes: string;
+}
+
+export interface PersonProfile {
+  id: string;
+  workspace_id: string;
+  name: string;
+  role: string;
+  authority_level: 'lead' | 'owner' | 'member';
+  owned_domains: string[];
+  voiceprint_enrolled: boolean;
+  decisions_count: number;
+  running_tasks_count: number;
+  closed_tasks_count: number;
+  blocked_tasks_count: number;
+  last_seen_meeting_id?: string | null;
+  updated_at?: string | null;
 }
 
 export interface ActionLifecycleUpdate {
@@ -94,13 +138,16 @@ export interface MeetingIngestResponse {
   meeting_id: string;
   meeting_title: string;
   date: string;
+  status?: string;
   turns: DiarizedTurn[];
   decisions: ExtractedDecision[];
+  open_decisions?: OpenDecision[];
   action_items: ExtractedActionItem[];
   action_updates?: ActionLifecycleUpdate[];
   conflicts: ConflictRecord[];
   has_conflicts: boolean;
   unresolved_conflict_count: number;
+  meeting_brief?: MeetingBrief | null;
 }
 
 export interface CreatedTicket {
@@ -143,13 +190,46 @@ export interface MeetingSummaryItem {
   created_at: string;
 }
 
+export type PlanTier = 'free' | 'pro' | 'max';
+export type PlanRole = 'tier_free' | 'tier_pro' | 'tier_max';
+
+export interface WorkspacePlanInfo {
+  workspace_id: string;
+  plan_tier: PlanTier;
+  entitlement_role: PlanRole;
+  display_name: string;
+  price_monthly_usd: number;
+  permissions: string[];
+  entitlement_status: 'active' | 'expired' | 'invalid_signature' | 'free';
+  billing_provider?: string | null;
+  expires_at?: string | null;
+  self_upgrade_allowed: boolean;
+  checkout_configured: boolean;
+  allow_gemini_audio: boolean;
+  allow_gemini_llm: boolean;
+  allow_live_dispatch: boolean;
+  allow_scheduled_digests: boolean;
+  max_voiceprint_profiles: number;
+  voiceprints_used: number;
+  max_audio_minutes_per_month: number;
+  audio_minutes_used_this_month: number;
+  max_single_audio_seconds: number;
+  meetings_this_month: number;
+  digest_webhook_url?: string | null;
+}
+
 export interface SettingsResponse {
   gemini_api_key_configured: boolean;
   gemini_model: string;
   github_configured: boolean;
   github_repo: string;
   linear_configured: boolean;
-  integration_mode: string;
+  integration_mode: 'mock' | 'live' | string;
+  plan_tier?: PlanTier;
+  entitlement_role?: PlanRole;
+  allow_live_dispatch?: boolean;
+  allow_scheduled_digests?: boolean;
+  digest_webhook_url?: string | null;
 }
 
 export interface UserInfo {
@@ -164,6 +244,8 @@ export interface WorkspaceInfo {
   name: string;
   slug: string;
   role: string;
+  plan_tier?: PlanTier;
+  entitlement_role?: PlanRole;
 }
 
 export interface AuthResponse {

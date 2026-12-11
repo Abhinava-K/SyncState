@@ -1,11 +1,17 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 from app.config import settings
+from app.database import db
+from app.plans import get_plan_limits, has_plan_permission
 from app.security import require_authenticated_user
 import os
 
 router = APIRouter(prefix="/api/settings", tags=["Settings & Credentials"])
+
+
+def _resolve_ws(val: Optional[str]) -> str:
+    return val.strip() if isinstance(val, str) and val.strip() else "ws_default"
 
 
 class SettingsResponse(BaseModel):
@@ -15,43 +21,89 @@ class SettingsResponse(BaseModel):
     github_repo: str
     linear_configured: bool
     integration_mode: str
+    plan_tier: str = "free"
+    entitlement_role: str = "tier_free"
+    allow_live_dispatch: bool = False
+    allow_scheduled_digests: bool = False
+    digest_webhook_url: Optional[str] = None
 
 
 class SettingsUpdateRequest(BaseModel):
-    gemini_api_key: Optional[str] = None
-    gemini_model: Optional[str] = None
     github_token: Optional[str] = None
     github_repo: Optional[str] = None
     linear_api_key: Optional[str] = None
     integration_mode: Optional[str] = None
+    digest_webhook_url: Optional[str] = None
 
 
 @router.get("", response_model=SettingsResponse)
-async def get_settings(_user_id: str = Depends(require_authenticated_user)):
+async def get_settings(
+    user_id: str = Depends(require_authenticated_user),
+    x_workspace_id: Optional[str] = Header("ws_default"),
+):
+    ws_id = _resolve_ws(x_workspace_id)
+    if not db.user_has_workspace_access(user_id, ws_id):
+        raise HTTPException(status_code=403, detail="Access denied to requested workspace.")
+
+    plan_info = db.get_workspace_plan_and_usage(ws_id)
+    limits = get_plan_limits(plan_info["plan_tier"])
+    can_use_gemini = has_plan_permission(limits, "model:gemini_llm") and bool(settings.GEMINI_API_KEY)
+
     return SettingsResponse(
-        gemini_api_key_configured=bool(settings.GEMINI_API_KEY),
-        gemini_model=settings.GEMINI_MODEL,
+        gemini_api_key_configured=can_use_gemini,
+        gemini_model=settings.GEMINI_MODEL if can_use_gemini else "local-rule-v1",
         github_configured=bool(settings.GITHUB_TOKEN),
         github_repo=settings.GITHUB_REPO,
         linear_configured=bool(settings.LINEAR_API_KEY),
-        integration_mode=settings.INTEGRATION_MODE,
+        integration_mode=settings.INTEGRATION_MODE if limits.allow_live_dispatch else "mock",
+        plan_tier=limits.tier,
+        entitlement_role=limits.role,
+        allow_live_dispatch=limits.allow_live_dispatch,
+        allow_scheduled_digests=limits.allow_scheduled_digests,
+        digest_webhook_url=plan_info.get("digest_webhook_url"),
     )
 
 
 @router.post("")
 async def update_settings(
     payload: SettingsUpdateRequest,
-    _user_id: str = Depends(require_authenticated_user),
+    user_id: str = Depends(require_authenticated_user),
+    x_workspace_id: Optional[str] = Header("ws_default"),
 ):
-    if payload.gemini_api_key is not None:
-        settings.GEMINI_API_KEY = payload.gemini_api_key.strip() or None
-        os.environ["GEMINI_API_KEY"] = settings.GEMINI_API_KEY or ""
+    ws_id = _resolve_ws(x_workspace_id)
+    if not db.user_is_workspace_admin(user_id, ws_id):
+        raise HTTPException(status_code=403, detail="Workspace admin role is required to update settings.")
 
-    if payload.gemini_model is not None:
-        settings.GEMINI_MODEL = payload.gemini_model.strip()
-        os.environ["GEMINI_MODEL"] = settings.GEMINI_MODEL
+    plan_info = db.get_workspace_plan_and_usage(ws_id)
+    limits = get_plan_limits(plan_info["plan_tier"])
+
+    if payload.digest_webhook_url is not None:
+        cleaned_hook = payload.digest_webhook_url.strip()
+        if cleaned_hook and (not limits.allow_scheduled_digests or not has_plan_permission(limits, "digest:scheduled_webhook")):
+            raise HTTPException(
+                status_code=403,
+                detail="Automated weekly digest webhooks require the Max plan role.",
+            )
+        db.set_workspace_credentials(ws_id, digest_webhook_url=cleaned_hook)
+
+    if payload.integration_mode is not None:
+        mode = payload.integration_mode.strip().lower()
+        if mode not in ("mock", "live"):
+            raise HTTPException(status_code=400, detail="Integration mode must be 'mock' or 'live'.")
+        if mode == "live" and (not limits.allow_live_dispatch or not has_plan_permission(limits, "tracker:live")):
+            raise HTTPException(
+                status_code=403,
+                detail="Live GitHub/Linear dispatch requires an active Pro or Max role.",
+            )
+        settings.INTEGRATION_MODE = mode
+        os.environ["INTEGRATION_MODE"] = settings.INTEGRATION_MODE
 
     if payload.github_token is not None:
+        if not limits.allow_live_dispatch:
+            raise HTTPException(
+                status_code=403,
+                detail="Tracker API credentials require an active Pro or Max role.",
+            )
         settings.GITHUB_TOKEN = payload.github_token.strip() or None
         os.environ["GITHUB_TOKEN"] = settings.GITHUB_TOKEN or ""
 
@@ -60,17 +112,21 @@ async def update_settings(
         os.environ["GITHUB_REPO"] = settings.GITHUB_REPO
 
     if payload.linear_api_key is not None:
+        if not limits.allow_live_dispatch:
+            raise HTTPException(
+                status_code=403,
+                detail="Tracker API credentials require an active Pro or Max role.",
+            )
         settings.LINEAR_API_KEY = payload.linear_api_key.strip() or None
         os.environ["LINEAR_API_KEY"] = settings.LINEAR_API_KEY or ""
 
-    if payload.integration_mode is not None:
-        settings.INTEGRATION_MODE = payload.integration_mode.strip()
-        os.environ["INTEGRATION_MODE"] = settings.INTEGRATION_MODE
-
+    can_use_gemini = has_plan_permission(limits, "model:gemini_llm") and bool(settings.GEMINI_API_KEY)
     return {
         "status": "success",
-        "message": "Configuration updated successfully.",
-        "integration_mode": settings.INTEGRATION_MODE,
-        "gemini_active": bool(settings.GEMINI_API_KEY),
+        "message": "Workspace configuration updated successfully.",
+        "integration_mode": settings.INTEGRATION_MODE if limits.allow_live_dispatch else "mock",
+        "gemini_active": can_use_gemini,
         "github_active": bool(settings.GITHUB_TOKEN),
+        "plan_tier": limits.tier,
+        "entitlement_role": limits.role,
     }

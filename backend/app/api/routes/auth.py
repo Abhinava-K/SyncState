@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Header, Depends, Request
 from pydantic import BaseModel
 from typing import Optional
+from app.api.routes.billing import build_workspace_plan_response
 from app.database import db
 from app.schemas.payloads import (
     UserRegisterRequest,
@@ -8,9 +9,12 @@ from app.schemas.payloads import (
     AuthResponse,
     UserInfo,
     WorkspaceInfo,
+    WorkspacePlanResponse,
+    WorkspacePlanUpdateRequest,
 )
 from app.security import (
     create_access_token,
+    extract_bearer_user_id,
     require_authenticated_user,
     check_rate_limit,
     get_client_ip,
@@ -117,5 +121,50 @@ async def create_new_workspace(
     name: str,
     user_id: str = Depends(require_authenticated_user),
 ):
-    ws = db.create_workspace(name, user_id)
-    return WorkspaceInfo(**ws)
+    try:
+        ws = db.create_workspace(name, user_id)
+        return WorkspaceInfo(**ws)
+    except ValueError as e:
+        raise HTTPException(status_code=402, detail=str(e))
+
+
+def _build_plan_response(ws_id: str) -> WorkspacePlanResponse:
+    return build_workspace_plan_response(ws_id)
+
+
+@router.get("/plan", response_model=WorkspacePlanResponse)
+async def get_workspace_plan(
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
+    ws_id = x_workspace_id.strip() if isinstance(x_workspace_id, str) and x_workspace_id.strip() else "ws_default"
+    plan_info = db.get_workspace_plan_and_usage(ws_id)
+    if ws_id != "ws_default" or plan_info["plan_tier"] != "free":
+        user_id = extract_bearer_user_id(authorization)
+        if not user_id or not db.user_has_workspace_access(user_id, ws_id):
+            raise HTTPException(status_code=403, detail="Access denied to requested workspace.")
+    return _build_plan_response(ws_id)
+
+
+@router.post("/plan", response_model=WorkspacePlanResponse)
+async def update_workspace_plan(
+    payload: WorkspacePlanUpdateRequest,
+    user_id: str = Depends(require_authenticated_user),
+    x_workspace_id: Optional[str] = Header("ws_default"),
+):
+    """Allow authenticated workspace admins to downgrade to Free; block unpaid self-upgrades."""
+    ws_id = x_workspace_id.strip() if isinstance(x_workspace_id, str) and x_workspace_id.strip() else "ws_default"
+    if not db.workspace_exists(ws_id) or not db.user_is_workspace_admin(user_id, ws_id):
+        raise HTTPException(status_code=403, detail="Workspace admin access is required to manage plan status.")
+
+    if payload.plan_tier != "free":
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                "Direct self-upgrade is disabled. Pro and Max roles require verified payment "
+                "confirmation via checkout before activation."
+            ),
+        )
+
+    db.downgrade_workspace_to_free(ws_id, actor=f"user:{user_id}")
+    return _build_plan_response(ws_id)

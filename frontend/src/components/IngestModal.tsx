@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X, FileText, AlertTriangle, Mic, MicOff, FileUp, CheckCircle, Download, Activity } from 'lucide-react';
 import { api } from '../api';
-import { AudioAnalyzeResponse } from '../types';
+import { AudioAnalyzeResponse, WorkspacePlanInfo } from '../types';
 import { analyzeAudioInBrowser, downloadAudioBlob, encodeWavBlob, sliceSamplesToWavChunks } from '../utils/audioWav';
 
 function isAudioFilename(name: string): boolean {
@@ -12,6 +12,7 @@ function isAudioFilename(name: string): boolean {
 interface Props {
   onClose: () => void;
   onIngestSuccess: (meetingId: string) => void;
+  onOpenPlan?: () => void;
 }
 
 const SAMPLE_MEETING_2 = {
@@ -23,8 +24,9 @@ Rahul (04:10): I will deliver the Stripe webhook integration and payment gateway
 Sarah (05:00): I can run performance load testing on the checkout flow before Tuesday.`
 };
 
-export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
+export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess, onOpenPlan }) => {
   const [activeTab, setActiveTab] = useState<'file' | 'mic' | 'text'>('file');
+  const [workspacePlan, setWorkspacePlan] = useState<WorkspacePlanInfo | null>(null);
   const [title, setTitle] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [rawText, setRawText] = useState('');
@@ -60,6 +62,10 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
     setRecordedPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [recordedBlob]);
+
+  useEffect(() => {
+    api.getWorkspacePlan().then(setWorkspacePlan).catch(() => {});
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -217,9 +223,11 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
           if (controller.signal.aborted) throw new Error('Upload cancelled.');
           const myIdx = nextIdx++;
           const ch = chunks[myIdx];
+          const chDuration = ch.index === total - 1 ? Math.max(1, durationSec - ch.offsetSec) : chunkWindowSec;
           const fd = new FormData();
           fd.append('file', new File([ch.wavBlob], `chunk_${ch.index}.wav`, { type: 'audio/wav' }));
           fd.append('offset_sec', String(ch.offsetSec));
+          fd.append('audio_duration_sec', chDuration.toFixed(2));
           fd.append('speaker_hints_json', hintsJson);
           const resChunk = await api.transcribeAudioChunk(fd);
           chunkResults.push({ index: ch.index, turns: resChunk.turns || [] });
@@ -276,6 +284,9 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
     formData.append('file', uploadFile);
     formData.append('meeting_title', meetingTitle);
     formData.append('date', date);
+    if (durationSec > 0) {
+      formData.append('audio_duration_sec', durationSec.toFixed(2));
+    }
     if (decodedAnalysis) {
       formData.append(
         'client_acoustic_json',
@@ -417,14 +428,49 @@ export const IngestModal: React.FC<Props> = ({ onClose, onIngestSuccess }) => {
               Paste text
             </button>
           </div>
+
+          {workspacePlan && (
+            <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-zinc-400">
+              <span>
+                {workspacePlan.display_name} · {workspacePlan.audio_minutes_used_this_month.toFixed(1)}/
+                {workspacePlan.max_audio_minutes_per_month}m
+              </span>
+              {onOpenPlan && workspacePlan.plan_tier !== 'max' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPlan();
+                  }}
+                  className="text-emerald-400 hover:text-emerald-300 font-sans font-medium"
+                >
+                  Upgrade
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 bg-[#121314]">
           {error && (
-            <div className="p-3 rounded-[6px] bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300 flex items-center space-x-2 animate-in fade-in">
-              <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-400" />
-              <span>{error}</span>
+            <div className="p-3 rounded-[6px] bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300 flex items-center justify-between gap-2 animate-in fade-in">
+              <div className="flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-400" />
+                <span>{error}</span>
+              </div>
+              {onOpenPlan && /upgrade|quota|plan|minutes/i.test(error) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPlan();
+                  }}
+                  className="px-2.5 py-1 rounded-[5px] bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-[11px] shrink-0 transition-colors"
+                >
+                  View plans
+                </button>
+              )}
             </div>
           )}
 

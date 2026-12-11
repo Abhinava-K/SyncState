@@ -9,6 +9,12 @@ import {
   EnrolledSpeakerProfile,
   AudioAnalyzeResponse,
   IngestJobStatus,
+  PlanTier,
+  SettingsResponse,
+  WorkspacePlanInfo,
+  PersonProfile,
+  ExtractedDecision,
+  ConflictRecord,
 } from './types';
 import { BrowserCluster, BrowserSegment } from './utils/audioWav';
 
@@ -136,6 +142,26 @@ export const api = {
       method: 'POST',
     }),
 
+  getWorkspacePlan: () => fetchJson<WorkspacePlanInfo>('/auth/plan'),
+
+  downgradeToFreePlan: () =>
+    fetchJson<WorkspacePlanInfo>('/auth/plan', {
+      method: 'POST',
+      body: JSON.stringify({ plan_tier: 'free' }),
+    }),
+
+  createBillingCheckout: (plan_tier: 'pro' | 'max') =>
+    fetchJson<{ checkout_url: string; session_id: string }>('/billing/checkout', {
+      method: 'POST',
+      body: JSON.stringify({ plan_tier }),
+    }),
+
+  verifyBillingCheckout: (session_id: string) =>
+    fetchJson<WorkspacePlanInfo>('/billing/checkout/verify', {
+      method: 'POST',
+      body: JSON.stringify({ session_id }),
+    }),
+
   // Reset database to clean slate
   resetData: () => fetchJson<{ status: string; message: string }>('/reset', { method: 'POST' }),
 
@@ -167,9 +193,17 @@ export const api = {
   getIngestJob: (jobId: string) =>
     fetchJson<IngestJobStatus>(`/meetings/jobs/${jobId}`),
   getMeetingCapabilities: () =>
-    fetchJson<{ gemini_audio_enabled: boolean; max_upload_mb: number; chunk_window_sec: number }>(
-      '/meetings/capabilities'
-    ),
+    fetchJson<{
+      gemini_audio_enabled: boolean;
+      gemini_llm_enabled?: boolean;
+      max_upload_mb: number;
+      chunk_window_sec: number;
+      plan_tier?: PlanTier;
+      max_single_audio_seconds?: number;
+      max_audio_minutes_per_month?: number;
+      audio_minutes_used_this_month?: number;
+      max_voiceprint_profiles?: number;
+    }>('/meetings/capabilities'),
   transcribeAudioChunk: (formData: FormData) =>
     postFormData<{ turns: any[]; offset_sec: number }>('/meetings/transcribe-chunk', formData),
   uploadMeetingAndPoll: async (
@@ -247,18 +281,64 @@ export const api = {
     }),
 
   // Settings
-  getSettings: () => fetchJson<any>('/settings'),
-  updateSettings: (payload: any) =>
-    fetchJson<any>('/settings', {
+  getSettings: () => fetchJson<SettingsResponse>('/settings'),
+  updateSettings: (payload: {
+    github_token?: string;
+    github_repo?: string;
+    linear_api_key?: string;
+    integration_mode?: 'mock' | 'live';
+    digest_webhook_url?: string;
+  }) =>
+    fetchJson<SettingsResponse & { status: string; message: string }>('/settings', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   // Staging & Governance
   resolveConflict: (conflictId: string, choice: 'OVERRIDE_PAST' | 'EDIT_NEW' | 'DISMISS', editedStatement?: string) =>
-    fetchJson<{ status: string; message: string }>(`/staging/conflicts/${conflictId}/resolve`, {
+    fetchJson<{ status: string; message: string; new_conflicts_count?: number }>(`/staging/conflicts/${conflictId}/resolve`, {
       method: 'POST',
       body: JSON.stringify({ resolution_choice: choice, edited_statement: editedStatement }),
+    }),
+
+  resolveOpenDecision: (
+    openDecisionId: string,
+    payload: { action: 'RESOLVE' | 'DEFER'; decision_statement?: string; decider?: string; topic?: string }
+  ) =>
+    fetchJson<{
+      status: string;
+      open_decision_id: string;
+      resolution: 'RESOLVED' | 'DEFERRED';
+      decision?: ExtractedDecision;
+      conflicts: ConflictRecord[];
+    }>(`/staging/open-decisions/${openDecisionId}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // People & Roles
+  listPeople: () => fetchJson<PersonProfile[]>('/people'),
+  upsertPerson: (payload: {
+    name: string;
+    role?: string;
+    authority_level?: 'lead' | 'owner' | 'member';
+    owned_domains?: string[];
+  }) =>
+    fetchJson<PersonProfile>('/people', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePerson: (
+    personId: string,
+    payload: {
+      role?: string;
+      authority_level?: 'lead' | 'owner' | 'member';
+      owned_domains?: string[];
+    }
+  ) =>
+    fetchJson<PersonProfile>(`/people/${personId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
 
   updateActionItem: (actionId: string, updates: any) =>
