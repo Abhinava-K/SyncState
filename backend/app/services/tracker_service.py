@@ -26,17 +26,26 @@ class TrackerService:
     def github_repo(self):
         return settings.GITHUB_REPO
 
-    def _generate_mock_ticket(self, action_id: str, task: str, assignee: str, deadline: Optional[str], provider: str = "linear") -> CreatedTicket:
+    def _generate_mock_ticket(
+        self,
+        action_id: str,
+        task: str,
+        assignee: str,
+        deadline: Optional[str],
+        provider: str = "linear",
+        github_repo: Optional[str] = None,
+    ) -> CreatedTicket:
         # Deterministic ticket ID based on hash
         seed = int(hashlib.md5(f"{action_id}_{task}".encode('utf-8')).hexdigest(), 16)
         num = (seed % 900) + 100
-        
+        repo = github_repo or self.github_repo
+
         if provider == "linear":
             ticket_id = f"SYN-{num}"
             url = f"https://linear.app/syncstate/issue/{ticket_id}"
         else:
             ticket_id = f"#{num}"
-            url = f"https://github.com/{self.github_repo}/issues/{num}"
+            url = f"https://github.com/{repo}/issues/{num}"
 
         return CreatedTicket(
             action_id=action_id,
@@ -56,9 +65,14 @@ class TrackerService:
         allow_live: bool = True,
     ) -> List[CreatedTicket]:
         """
-        Dispatches approved action items to Linear or GitHub Issues.
+        Dispatches approved action items to Linear or GitHub Issues using per-workspace credentials.
         """
         created_tickets: List[CreatedTicket] = []
+        creds = db.get_workspace_credentials(workspace_id)
+        eff_mode = creds.get("integration_mode") or self.mode
+        eff_linear_key = creds.get("linear_api_key") or self.linear_key
+        eff_github_token = creds.get("github_token") or self.github_token
+        eff_github_repo = creds.get("github_repo") or self.github_repo
 
         all_actions = db.get_all_active_tasks(workspace_id=workspace_id)
         target_actions = [a for a in all_actions if a["id"] in action_ids]
@@ -79,11 +93,15 @@ class TrackerService:
 
             # Try live API if plan allows it, configured, and mode is 'live'
             ticket = None
-            if allow_live and self.mode == "live":
-                if provider == "linear" and self.linear_key:
-                    ticket = await self._dispatch_to_linear(action)
-                elif provider == "github" and self.github_token:
-                    ticket = await self._dispatch_to_github(action)
+            if allow_live and eff_mode == "live":
+                if provider == "linear" and eff_linear_key:
+                    ticket = await self._dispatch_to_linear(action, linear_key=eff_linear_key)
+                elif provider == "github" and eff_github_token:
+                    ticket = await self._dispatch_to_github(
+                        action,
+                        github_token=eff_github_token,
+                        github_repo=eff_github_repo,
+                    )
 
             # Fallback to deterministic mock ticket
             if not ticket:
@@ -92,7 +110,8 @@ class TrackerService:
                     task=action["task"],
                     assignee=action["assignee"],
                     deadline=action.get("deadline"),
-                    provider=provider
+                    provider=provider,
+                    github_repo=eff_github_repo,
                 )
 
             # Save created URL to database
@@ -101,8 +120,9 @@ class TrackerService:
 
         return created_tickets
 
-    async def _dispatch_to_linear(self, action: Dict[str, Any]) -> Optional[CreatedTicket]:
+    async def _dispatch_to_linear(self, action: Dict[str, Any], linear_key: Optional[str] = None) -> Optional[CreatedTicket]:
         try:
+            key = linear_key or self.linear_key
             query = """
             mutation CreateIssue($title: String!, $description: String!, $teamId: String!) {
                 issueCreate(input: {title: $title, description: $description, teamId: $teamId}) {
@@ -112,7 +132,7 @@ class TrackerService:
             }
             """
             desc = f"**Assignee**: {action['assignee']}\n**Deadline**: {action.get('deadline', 'N/A')}\n\n*Created via SyncState Meeting Agent*\n> \"{action.get('verbatim_quote', '')}\""
-            headers = {"Authorization": self.linear_key, "Content-Type": "application/json"}
+            headers = {"Authorization": key, "Content-Type": "application/json"}
             payload = {
                 "query": query,
                 "variables": {
@@ -140,11 +160,18 @@ class TrackerService:
             pass
         return None
 
-    async def _dispatch_to_github(self, action: Dict[str, Any]) -> Optional[CreatedTicket]:
+    async def _dispatch_to_github(
+        self,
+        action: Dict[str, Any],
+        github_token: Optional[str] = None,
+        github_repo: Optional[str] = None,
+    ) -> Optional[CreatedTicket]:
         try:
-            url = f"https://api.github.com/repos/{self.github_repo}/issues"
+            token = github_token or self.github_token
+            repo = github_repo or self.github_repo
+            url = f"https://api.github.com/repos/{repo}/issues"
             headers = {
-                "Authorization": f"Bearer {self.github_token}",
+                "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json"
             }
             desc = f"**Assignee**: {action['assignee']}\n**Deadline**: {action.get('deadline', 'N/A')}\n\n*Created via SyncState Meeting Agent*\n> \"{action.get('verbatim_quote', '')}\""

@@ -340,7 +340,7 @@ class AuditService:
 
     def is_resolution_statement(self, text: str) -> bool:
         resolution_patterns = [
-            r'\b(?:we resolved|resolved the (?:architecture|database|timeline)?\s*conflict|we agreed to stick with|stick with|sticking with|completely rejecting|rejecting|agreed to keep|protect our (?:hard )?release freeze|confirm(?:ing)? the (?:hard )?release freeze|reaffirm(?:ing)?)\b',
+            r'\b(?:we resolved|resolved the (?:architecture|database|timeline)?\s*conflict|we agreed to stick with|agreed to stick with|sticking with|completely rejecting|rejecting|agreed to keep|protect our (?:hard )?release freeze|confirm(?:ing)? the (?:hard )?release freeze|reaffirm(?:ing)?)\b',
             r'\breached agreement to descope\b'
         ]
         return any(re.search(p, text, re.IGNORECASE) for p in resolution_patterns)
@@ -719,8 +719,8 @@ class AuditService:
 
                 # 2. Ownership Dispute Detection (role-aware)
                 if cand_assignee_clean and hist_assignee_clean and cand_assignee_clean.lower() != hist_assignee_clean.lower():
-                    cand_is_owner = bool(re.search(r'\b(ownership|lead|migration|deliver|build|implement)\b', cand_task))
-                    hist_is_owner = bool(re.search(r'\b(ownership|lead|migration|deliver|build|implement)\b', hist_task))
+                    cand_is_owner = bool(re.search(r'\b(ownership|lead|migrat\w*|deliver|build|implement)\b', cand_task))
+                    hist_is_owner = bool(re.search(r'\b(ownership|lead|migrat\w*|deliver|build|implement)\b', hist_task))
                     if cand_is_owner and hist_is_owner and not is_downstream and not bool(re.search(r'\b(test\w*|qa)\b', cand_task)):
                         hist_role = _person_role_tag(hist_assignee_clean)
                         cand_role = _person_role_tag(cand_assignee_clean)

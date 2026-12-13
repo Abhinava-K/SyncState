@@ -359,6 +359,17 @@ export const api = {
 
   // Digests
   getWeeklyDigest: () => fetchJson<WeeklyDigestResponse>('/digests/weekly'),
+  dispatchWeeklyDigest: (webhookUrl?: string) =>
+    fetchJson<{
+      status: string;
+      workspace_id: string;
+      members_count: number;
+      urgent_deadlines_count: number;
+      http_status: number;
+    }>('/digests/weekly/dispatch', {
+      method: 'POST',
+      body: JSON.stringify(webhookUrl ? { webhook_url: webhookUrl } : {}),
+    }),
 
   // Action Lineage & Lifecycle Ledger
   getActionLineage: () => fetchJson<ActionLineageResponse>('/actions/lineage'),

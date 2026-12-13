@@ -47,15 +47,20 @@ async def get_settings(
 
     plan_info = db.get_workspace_plan_and_usage(ws_id)
     limits = get_plan_limits(plan_info["plan_tier"])
+    creds = db.get_workspace_credentials(ws_id)
     can_use_gemini = has_plan_permission(limits, "model:gemini_llm") and bool(settings.GEMINI_API_KEY)
+    eff_github_token = creds.get("github_token") or settings.GITHUB_TOKEN
+    eff_github_repo = creds.get("github_repo") or settings.GITHUB_REPO
+    eff_linear_key = creds.get("linear_api_key") or settings.LINEAR_API_KEY
+    eff_mode = (creds.get("integration_mode") or settings.INTEGRATION_MODE) if limits.allow_live_dispatch else "mock"
 
     return SettingsResponse(
         gemini_api_key_configured=can_use_gemini,
         gemini_model=settings.GEMINI_MODEL if can_use_gemini else "local-rule-v1",
-        github_configured=bool(settings.GITHUB_TOKEN),
-        github_repo=settings.GITHUB_REPO,
-        linear_configured=bool(settings.LINEAR_API_KEY),
-        integration_mode=settings.INTEGRATION_MODE if limits.allow_live_dispatch else "mock",
+        github_configured=bool(eff_github_token),
+        github_repo=eff_github_repo,
+        linear_configured=bool(eff_linear_key),
+        integration_mode=eff_mode,
         plan_tier=limits.tier,
         entitlement_role=limits.role,
         allow_live_dispatch=limits.allow_live_dispatch,
@@ -95,8 +100,7 @@ async def update_settings(
                 status_code=403,
                 detail="Live GitHub/Linear dispatch requires an active Pro or Max role.",
             )
-        settings.INTEGRATION_MODE = mode
-        os.environ["INTEGRATION_MODE"] = settings.INTEGRATION_MODE
+        db.set_workspace_credentials(ws_id, integration_mode=mode)
 
     if payload.github_token is not None:
         if not limits.allow_live_dispatch:
@@ -104,12 +108,10 @@ async def update_settings(
                 status_code=403,
                 detail="Tracker API credentials require an active Pro or Max role.",
             )
-        settings.GITHUB_TOKEN = payload.github_token.strip() or None
-        os.environ["GITHUB_TOKEN"] = settings.GITHUB_TOKEN or ""
+        db.set_workspace_credentials(ws_id, github_token=payload.github_token.strip())
 
     if payload.github_repo is not None:
-        settings.GITHUB_REPO = payload.github_repo.strip()
-        os.environ["GITHUB_REPO"] = settings.GITHUB_REPO
+        db.set_workspace_credentials(ws_id, github_repo=payload.github_repo.strip())
 
     if payload.linear_api_key is not None:
         if not limits.allow_live_dispatch:
@@ -117,16 +119,18 @@ async def update_settings(
                 status_code=403,
                 detail="Tracker API credentials require an active Pro or Max role.",
             )
-        settings.LINEAR_API_KEY = payload.linear_api_key.strip() or None
-        os.environ["LINEAR_API_KEY"] = settings.LINEAR_API_KEY or ""
+        db.set_workspace_credentials(ws_id, linear_api_key=payload.linear_api_key.strip())
 
+    creds = db.get_workspace_credentials(ws_id)
+    eff_mode = (creds.get("integration_mode") or settings.INTEGRATION_MODE) if limits.allow_live_dispatch else "mock"
+    eff_github_token = creds.get("github_token") or settings.GITHUB_TOKEN
     can_use_gemini = has_plan_permission(limits, "model:gemini_llm") and bool(settings.GEMINI_API_KEY)
     return {
         "status": "success",
         "message": "Workspace configuration updated successfully.",
-        "integration_mode": settings.INTEGRATION_MODE if limits.allow_live_dispatch else "mock",
+        "integration_mode": eff_mode,
         "gemini_active": can_use_gemini,
-        "github_active": bool(settings.GITHUB_TOKEN),
+        "github_active": bool(eff_github_token),
         "plan_tier": limits.tier,
         "entitlement_role": limits.role,
     }

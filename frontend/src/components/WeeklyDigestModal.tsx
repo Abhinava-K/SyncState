@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { WeeklyDigestResponse } from '../types';
-import { X, Copy, Check } from 'lucide-react';
+import { api } from '../api';
+import { X, Copy, Check, Send } from 'lucide-react';
 import { getMonogram } from '../utils/formatters';
 
 interface Props {
@@ -10,6 +11,8 @@ interface Props {
 
 export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
   const [copied, setCopied] = useState(false);
+  const [isDispatching, setIsDispatching] = useState(false);
+  const [dispatchNotice, setDispatchNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -61,6 +64,25 @@ export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleDispatchWebhook = async () => {
+    setIsDispatching(true);
+    setDispatchNotice(null);
+    try {
+      const res = await api.dispatchWeeklyDigest();
+      setDispatchNotice({
+        type: 'success',
+        text: `Dispatched digest (${res.members_count} members, ${res.urgent_deadlines_count} urgent) to workspace webhook.`,
+      });
+    } catch (err: any) {
+      setDispatchNotice({
+        type: 'error',
+        text: err.message || 'Failed to dispatch digest webhook.',
+      });
+    } finally {
+      setIsDispatching(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-100"
@@ -81,7 +103,17 @@ export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
             </span>
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2.5">
+            <button
+              onClick={handleDispatchWebhook}
+              disabled={isDispatching}
+              className="px-3 py-1.5 bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.1] rounded-[7px] text-xs font-medium flex items-center space-x-1.5 transition-all disabled:opacity-50"
+              title="Send weekly digest to configured Slack/Discord/Teams webhook (Max plan)"
+            >
+              <Send className="w-3.5 h-3.5 text-indigo-400" />
+              <span>{isDispatching ? 'Sending...' : 'Send Webhook'}</span>
+            </button>
+
             {/* Copy CTA Button */}
             <button
               onClick={handleCopy}
@@ -114,6 +146,17 @@ export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
         </div>
 
         {/* Content: Structured View */}
+        {dispatchNotice && (
+          <div
+            className={`px-6 py-2 text-xs border-b ${
+              dispatchNotice.type === 'success'
+                ? 'bg-emerald-950/60 border-emerald-500/30 text-emerald-300'
+                : 'bg-rose-950/60 border-rose-500/30 text-rose-300'
+            }`}
+          >
+            {dispatchNotice.text}
+          </div>
+        )}
         <div className="p-6 overflow-y-auto">
           {digest.members.length === 0 ? (
             <div className="py-12 text-center text-xs text-zinc-500 font-mono">
@@ -165,10 +208,8 @@ export const WeeklyDigestModal: React.FC<Props> = ({ digest, onClose }) => {
                             <p className="font-medium text-[12px]">{rem.task}</p>
                             <p className="text-[10px] text-zinc-400 font-mono tabular-nums">
                               Due: <strong className="text-amber-300 font-normal">{rem.deadline}</strong>
-                              {typeof (rem as any).hours_remaining === 'number'
-                                ? ` (~${Math.round((rem as any).hours_remaining)}h remaining)`
-                                : rem.days_remaining !== undefined
-                                ? ` (${rem.days_remaining}d remaining)`
+                              {typeof rem.hours_remaining === 'number'
+                                ? ` (~${Math.round(rem.hours_remaining)}h remaining)`
                                 : ''}
                             </p>
                           </div>

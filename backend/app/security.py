@@ -62,7 +62,7 @@ def verify_access_token(token: str) -> Optional[str]:
 
 
 def extract_bearer_user_id(authorization: Optional[str]) -> Optional[str]:
-    if not authorization:
+    if not authorization or not isinstance(authorization, str):
         return None
     parts = authorization.split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":

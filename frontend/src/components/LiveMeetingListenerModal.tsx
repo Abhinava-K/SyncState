@@ -17,6 +17,7 @@ import { api } from '../api';
 import { DiarizedTurn } from '../types';
 import { getMonogram } from '../utils/formatters';
 import { encodeWavBlob, downloadAudioBlob, runVoiceprintWorker, downsampleFloat32To16k } from '../utils/audioWav';
+import { createPcmAudioRecorder, PcmRecorderHandle } from '../utils/pcmWorkletRecorder';
 
 interface Props {
   onClose: () => void;
@@ -49,7 +50,7 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
   // Audio capture refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const scriptProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const pcmRecorderRef = useRef<PcmRecorderHandle | null>(null);
   const pcmChunksRef = useRef<Float32Array[]>([]);
   const recognitionRef = useRef<any>(null);
   const isListeningRef = useRef(false);
@@ -122,18 +123,14 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
       analyser.fftSize = 64;
       source.connect(analyser);
 
-      // Raw PCM Audio Recorder Node (Captures direct audio regardless of browser network state)
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      processor.onaudioprocess = (e) => {
+      // Raw PCM Audio Recorder Node (Off-main-thread AudioWorklet with automatic fallback)
+      const recorder = await createPcmAudioRecorder(audioCtx, source, (chunk) => {
         if (!isListeningRef.current) return;
-        const inputData = e.inputBuffer.getChannelData(0);
-        pcmChunksRef.current.push(new Float32Array(inputData));
-      };
-      source.connect(processor);
-      processor.connect(audioCtx.destination);
+        pcmChunksRef.current.push(chunk);
+      });
 
       audioContextRef.current = audioCtx;
-      scriptProcessorRef.current = processor;
+      pcmRecorderRef.current = recorder;
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
       const updateVolume = () => {
@@ -230,11 +227,9 @@ export const LiveMeetingListenerModal: React.FC<Props> = ({ onClose, onIngestSuc
       } catch (e) {}
       recognitionRef.current = null;
     }
-    if (scriptProcessorRef.current) {
-      try {
-        scriptProcessorRef.current.disconnect();
-      } catch (e) {}
-      scriptProcessorRef.current = null;
+    if (pcmRecorderRef.current) {
+      pcmRecorderRef.current.disconnect();
+      pcmRecorderRef.current = null;
     }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());

@@ -817,8 +817,9 @@ Respond ONLY with valid JSON in this format:
                 options: List[str] = []
                 m_vs = re.search(r'\b([A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)?)\s+(?:or|vs\.?|versus)\s+([A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)?)\b', sent, re.IGNORECASE)
                 if m_vs:
-                    opt1, opt2 = m_vs.group(1).strip(), m_vs.group(2).strip()
-                    if opt1.lower() not in {"we", "they", "it", "this"} and opt2.lower() not in {"not", "what"}:
+                    opt1 = re.sub(r'^(?:adopt|use|using|choose|pick|keep|switch\s+to|stay\s+with|go\s+with)\s+', '', m_vs.group(1).strip(), flags=re.IGNORECASE).strip()
+                    opt2 = re.sub(r'\s+(?:for|on|in|to|with|over|as|of)$', '', m_vs.group(2).strip(), flags=re.IGNORECASE).strip()
+                    if opt1 and opt2 and opt1.lower() not in {"we", "they", "it", "this"} and opt2.lower() not in {"not", "what"}:
                         options = [opt1, opt2]
 
                 urgency = "high" if any(k in sent.lower() for k in ("blocker", "urgent", "freeze", "deadline", "production", "security")) else "medium"

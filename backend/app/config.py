@@ -85,3 +85,5 @@ def _load_or_create_auth_secret(db_path: str) -> str:
 settings = Settings()
 settings.DATABASE_PATH = _resolve_db_path(settings.DATABASE_PATH, settings.PERSISTENT_DATA_DIR)
 settings.AUTH_SECRET = _load_or_create_auth_secret(settings.DATABASE_PATH)
+if os.getenv("SYNCSTATE_OFFLINE_MODE") == "1":
+    settings.GEMINI_API_KEY = None

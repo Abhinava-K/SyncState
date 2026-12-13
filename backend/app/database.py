@@ -285,6 +285,14 @@ class Database:
                 cursor.execute("ALTER TABLE workspaces ADD COLUMN custom_gemini_key TEXT")
             if ws_cols and "digest_webhook_url" not in ws_cols:
                 cursor.execute("ALTER TABLE workspaces ADD COLUMN digest_webhook_url TEXT")
+            if ws_cols and "integration_mode" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN integration_mode TEXT")
+            if ws_cols and "github_token" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN github_token TEXT")
+            if ws_cols and "github_repo" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN github_repo TEXT")
+            if ws_cols and "linear_api_key" not in ws_cols:
+                cursor.execute("ALTER TABLE workspaces ADD COLUMN linear_api_key TEXT")
 
             # Column migrations for existing tables if workspace_id column doesn't exist
             tables = ['meetings', 'decisions', 'action_items', 'conflicts', 'action_history']
@@ -1759,17 +1767,60 @@ class Database:
             metadata={"reason": reason},
         )
 
+    def get_workspace_credentials(self, workspace_id: str) -> Dict[str, Any]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT digest_webhook_url, integration_mode, github_token, github_repo, linear_api_key
+                FROM workspaces WHERE id = ?
+                """,
+                (workspace_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return {
+                    "digest_webhook_url": None,
+                    "integration_mode": None,
+                    "github_token": None,
+                    "github_repo": None,
+                    "linear_api_key": None,
+                }
+            return dict(row)
+
     def set_workspace_credentials(
         self,
         workspace_id: str,
         digest_webhook_url: Optional[str] = None,
+        integration_mode: Optional[str] = None,
+        github_token: Optional[str] = None,
+        github_repo: Optional[str] = None,
+        linear_api_key: Optional[str] = None,
     ) -> None:
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            updates: List[str] = []
+            params: List[Any] = []
             if digest_webhook_url is not None:
+                updates.append("digest_webhook_url = ?")
+                params.append(digest_webhook_url.strip() or None)
+            if integration_mode is not None:
+                updates.append("integration_mode = ?")
+                params.append(integration_mode.strip().lower() or None)
+            if github_token is not None:
+                updates.append("github_token = ?")
+                params.append(github_token.strip() or None)
+            if github_repo is not None:
+                updates.append("github_repo = ?")
+                params.append(github_repo.strip() or None)
+            if linear_api_key is not None:
+                updates.append("linear_api_key = ?")
+                params.append(linear_api_key.strip() or None)
+            if updates:
+                params.append(workspace_id)
                 cursor.execute(
-                    "UPDATE workspaces SET digest_webhook_url = ? WHERE id = ?",
-                    (digest_webhook_url.strip() or None, workspace_id),
+                    f"UPDATE workspaces SET {', '.join(updates)} WHERE id = ?",
+                    params,
                 )
             conn.commit()
 

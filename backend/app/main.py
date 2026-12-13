@@ -7,7 +7,7 @@ from app.services.extractor_service import extractor_service
 from app.services.memory_service import memory_service
 from app.services.audit_service import audit_service
 from app.database import db
-from app.security import require_authenticated_user
+from app.security import require_authenticated_user, extract_bearer_user_id
 import uuid
 
 app = FastAPI(
@@ -73,34 +73,40 @@ async def reset_database(
     return {"status": "success", "message": "Workspace records cleared. Clean slate ready!"}
 
 @app.post("/api/seed")
-async def seed_demo_data():
+async def seed_demo_data(
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
     """
-    Seeds Meeting 1 (Architecture & Roadmap Sync) and prepares Meeting 2 (Contradictory Sprint Sync).
-    Provides instant demonstration of cross-meeting conflict detection for judges.
+    Seeds Meeting 1 (Architecture & Roadmap Sync) strictly for the caller's active workspace,
+    preparing Meeting 2 (Contradictory Sprint Sync) without touching other tenants.
     """
-    # 1. Clear previous database state for clean demo
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM conflicts")
-        cursor.execute("DELETE FROM action_history")
-        cursor.execute("DELETE FROM action_items")
-        cursor.execute("DELETE FROM decisions")
-        cursor.execute("DELETE FROM meetings")
-        conn.commit()
+    ws_id = x_workspace_id.strip() if isinstance(x_workspace_id, str) and x_workspace_id.strip() else "ws_default"
+    if ws_id != "ws_default" or db.get_workspace_plan_and_usage(ws_id)["plan_tier"] != "free":
+        user_id = extract_bearer_user_id(authorization)
+        if not user_id:
+            raise HTTPException(status_code=401, detail="Authentication required for this workspace.")
+        if not db.user_has_workspace_access(user_id, ws_id):
+            raise HTTPException(status_code=403, detail="Access denied to requested workspace.")
+
+    # 1. Clear previous database state strictly for this workspace
+    db.reset_workspace_data(ws_id)
 
     # 2. Seed Meeting 1: Architecture Alignment (Oct 12)
-    m1_id = "meet_oct12_arch"
+    m1_id = f"meet_oct12_arch_{ws_id}" if ws_id != "ws_default" else "meet_oct12_arch"
     m1_turns = [
         {"turn_index": 0, "speaker": "Alex (Tech Lead)", "timestamp": "01:10", "text": "We chose PostgreSQL for our database architecture and we are completely standardizing on it."},
         {"turn_index": 1, "speaker": "Alex (Tech Lead)", "timestamp": "02:30", "text": "Our hard release freeze deadline is set for November 15th to allow two weeks of QA."},
         {"turn_index": 2, "speaker": "Rahul (Backend)", "timestamp": "03:15", "text": "I will finish the Auth and JWT session migration by Thursday."}
     ]
-    db.save_meeting(m1_id, "Architecture & Roadmap Alignment", "2026-10-12", m1_turns)
+    db.save_meeting(m1_id, "Architecture & Roadmap Alignment", "2026-10-12", m1_turns, workspace_id=ws_id)
+    db.upsert_person_profile(ws_id, "Alex (Tech Lead)", domains=["Database Architecture", "Release Timeline"], meeting_id=m1_id)
+    db.upsert_person_profile(ws_id, "Rahul (Backend)", domains=["Auth & Security"], meeting_id=m1_id)
 
     seed_allow_llm = False
     # Decisions for Meeting 1
     d1 = {
-        "id": "dec_arch_postgres",
+        "id": f"dec_arch_postgres_{ws_id}" if ws_id != "ws_default" else "dec_arch_postgres",
         "meeting_id": m1_id,
         "topic": "Database Architecture",
         "statement": "We chose PostgreSQL for our database architecture and are completely standardizing on it.",
@@ -111,7 +117,7 @@ async def seed_demo_data():
         "embedding": await memory_service.get_embedding("Topic: Database Architecture. Statement: Standardize on PostgreSQL", allow_llm=seed_allow_llm)
     }
     d2 = {
-        "id": "dec_freeze_nov15",
+        "id": f"dec_freeze_nov15_{ws_id}" if ws_id != "ws_default" else "dec_freeze_nov15",
         "meeting_id": m1_id,
         "topic": "Release Timeline",
         "statement": "Our hard release freeze deadline is set for November 15th to allow two weeks of QA.",
@@ -121,11 +127,11 @@ async def seed_demo_data():
         "status": "ACTIVE",
         "embedding": await memory_service.get_embedding("Topic: Release Timeline. Statement: Release freeze deadline set for November 15th", allow_llm=seed_allow_llm)
     }
-    db.save_decisions([d1, d2])
+    db.save_decisions([d1, d2], workspace_id=ws_id)
 
     # Action Item for Meeting 1
     a1 = {
-        "id": "act_rahul_auth",
+        "id": f"act_rahul_auth_{ws_id}" if ws_id != "ws_default" else "act_rahul_auth",
         "meeting_id": m1_id,
         "task": "Finish Auth and JWT session migration",
         "assignee": "Rahul",
@@ -136,12 +142,12 @@ async def seed_demo_data():
         "is_approved": True,
         "external_issue_url": "https://linear.app/syncstate/issue/SYN-101"
     }
-    db.save_action_items([a1])
+    db.save_action_items([a1], workspace_id=ws_id)
 
     # Mark Meeting 1 as COMMITTED
     with db.get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("UPDATE meetings SET status = 'COMMITTED' WHERE id = ?", (m1_id,))
+        cursor.execute("UPDATE meetings SET status = 'COMMITTED' WHERE id = ? AND workspace_id = ?", (m1_id, ws_id))
         conn.commit()
 
     return {

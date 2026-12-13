@@ -1181,8 +1181,12 @@ async def delete_workspace_speaker_profile(
     return {"status": "success", "message": "Voiceprint profile permanently deleted."}
 
 @router.get("", response_model=List[Dict[str, Any]])
-async def list_meetings(x_workspace_id: Optional[str] = Header("ws_default")):
+async def list_meetings(
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
     ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
     return db.list_meetings(workspace_id=ws_id)
 
 @router.get("/{meeting_id}/speakers")
@@ -1311,18 +1315,15 @@ async def rename_meeting_speaker_endpoint(
             source_meeting_id=meeting_id,
         )
 
-    updated_meeting = await get_meeting_details(meeting_id)
+    updated_meeting = _build_meeting_response(meeting_id, db.get_meeting(meeting_id, workspace_id=ws_id))
     return {
         "status": "success",
         "enrolled_voiceprint": bool(enrolled_profile),
         "meeting": updated_meeting,
     }
 
-@router.get("/{meeting_id}", response_model=MeetingIngestResponse)
-async def get_meeting_details(meeting_id: str):
-    meeting = db.get_meeting(meeting_id)
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
+
+def _build_meeting_response(meeting_id: str, meeting: Dict[str, Any]) -> MeetingIngestResponse:
 
     decisions = [ExtractedDecision(**d) for d in db.get_decisions_by_meeting(meeting_id)]
     open_decisions = [OpenDecision(**o) for o in db.get_open_decisions_by_meeting(meeting_id)]
@@ -1430,6 +1431,23 @@ async def get_meeting_details(meeting_id: str):
         meeting_brief=meeting_brief,
     )
 
+
+@router.get("/{meeting_id}", response_model=MeetingIngestResponse)
+async def get_meeting_details(
+    meeting_id: str,
+    x_workspace_id: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    meeting = db.get_meeting(meeting_id)
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+
+    owner_ws = meeting.get("workspace_id") or "ws_default"
+    if isinstance(x_workspace_id, str) and x_workspace_id.strip() and x_workspace_id.strip() != owner_ws:
+        raise HTTPException(status_code=403, detail="Access denied to requested workspace.")
+    _authorize_workspace(owner_ws, authorization)
+    return _build_meeting_response(meeting_id, meeting)
+
 @router.delete("/{meeting_id}")
 async def delete_meeting(
     meeting_id: str,
@@ -1445,15 +1463,19 @@ async def delete_meeting(
     return {"status": "success", "message": f"Meeting '{meeting['title']}' and its exclusive voiceprints deleted successfully."}
 
 @router.get("/memory/ledger")
-async def get_decision_ledger(x_workspace_id: Optional[str] = Header("ws_default")):
+async def get_decision_ledger(
+    x_workspace_id: Optional[str] = Header("ws_default"),
+    authorization: Optional[str] = Header(None),
+):
     ws_id = _resolve_ws_id(x_workspace_id)
+    _authorize_workspace(ws_id, authorization)
     with db.get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
         SELECT d.*, m.title as meeting_title, m.date as meeting_date 
         FROM decisions d 
         JOIN meetings m ON d.meeting_id = m.id 
-        WHERE d.workspace_id = ? OR d.workspace_id = 'ws_default'
+        WHERE d.workspace_id = ?
         ORDER BY d.created_at DESC
         """, (ws_id,))
         rows = [dict(r) for r in cursor.fetchall()]

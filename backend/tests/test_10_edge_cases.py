@@ -4,6 +4,7 @@ from app.database import db
 from app.api.routes.meetings import ingest_meeting
 from app.schemas.payloads import TranscriptIngestRequest, ConflictType
 from app.services.extractor_service import extractor_service
+from app.security import create_access_token
 
 class Test10EdgeCasesCollisionEngine(unittest.TestCase):
     """
@@ -14,14 +15,20 @@ class Test10EdgeCasesCollisionEngine(unittest.TestCase):
 
     def test_all_10_edge_cases(self):
         async def run_test():
-            # 1. Reset test database
+            # 1. Reset test workspace and ensure demo user has membership
             with db.get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute("DELETE FROM conflicts WHERE workspace_id = 'ws_edge_cases'")
-                cursor.execute("DELETE FROM action_items WHERE workspace_id = 'ws_edge_cases'")
-                cursor.execute("DELETE FROM decisions WHERE workspace_id = 'ws_edge_cases'")
-                cursor.execute("DELETE FROM meetings WHERE workspace_id = 'ws_edge_cases'")
+                cursor.execute(
+                    "INSERT OR IGNORE INTO workspaces (id, name, slug, owner_id) VALUES (?, ?, ?, ?)",
+                    ("ws_edge_cases", "Edge Cases Suite", "ws-edge-cases", "user_demo"),
+                )
+                cursor.execute(
+                    "INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'admin')",
+                    ("ws_edge_cases", "user_demo"),
+                )
                 conn.commit()
+            db.reset_workspace_data("ws_edge_cases")
+            auth_header = f"Bearer {create_access_token('user_demo')}"
 
             # 2. Ingest Meeting 1 Baseline
             with open("sample_data/meeting_1_baseline.vtt", "r", encoding="utf-8") as f:
@@ -33,7 +40,7 @@ class Test10EdgeCasesCollisionEngine(unittest.TestCase):
                 date="2026-10-12",
                 turns=turns1
             )
-            res1 = await ingest_meeting(req1, "ws_edge_cases")
+            res1 = await ingest_meeting(req1, "ws_edge_cases", authorization=auth_header)
             self.assertEqual(len(res1.conflicts), 0, "Baseline meeting should have 0 conflicts")
 
             # Commit Meeting 1
@@ -52,7 +59,7 @@ class Test10EdgeCasesCollisionEngine(unittest.TestCase):
                 date="2026-10-24",
                 turns=turns2
             )
-            res2 = await ingest_meeting(req2, "ws_edge_cases")
+            res2 = await ingest_meeting(req2, "ws_edge_cases", authorization=auth_header)
 
             # Verification of 5 True Positives
             conflict_types = [c.conflict_type for c in res2.conflicts]
