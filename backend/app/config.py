@@ -1,14 +1,20 @@
 import os
 import secrets
+from pathlib import Path
 from typing import Optional
+from pydantic import AliasChoices, Field
+
+_BACKEND_ENV = str(Path(__file__).resolve().parents[1] / ".env")
+_ROOT_ENV = str(Path(__file__).resolve().parents[2] / ".env")
 
 # Try importing BaseSettings, otherwise fallback to BaseModel or standard class
 try:
-    from pydantic_settings import BaseSettings
+    from pydantic_settings import BaseSettings, SettingsConfigDict
     class BaseConfig(BaseSettings):
-        class Config:
-            env_file = ".env"
-            extra = "ignore"
+        model_config = SettingsConfigDict(
+            env_file=(_BACKEND_ENV, _ROOT_ENV, ".env"),
+            extra="ignore",
+        )
 except ImportError:
     try:
         from pydantic import BaseModel
@@ -25,37 +31,39 @@ class Settings(BaseConfig):
     API_VERSION: str = "1.0.0"
     
     # AI / LLM Configuration
-    GEMINI_API_KEY: Optional[str] = os.getenv("GEMINI_API_KEY", None)
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
-    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "text-embedding-004")
+    GEMINI_API_KEY: Optional[str] = None
+    GEMINI_MODEL: str = "gemini-3-flash-preview"
+    EMBEDDING_MODEL: str = "text-embedding-004"
     
     # Tracker Integrations (GitHub & Linear)
-    INTEGRATION_MODE: str = os.getenv("INTEGRATION_MODE", "mock") # "mock" or "live"
-    LINEAR_API_KEY: Optional[str] = os.getenv("LINEAR_API_KEY", None)
-    LINEAR_TEAM_ID: Optional[str] = os.getenv("LINEAR_TEAM_ID", None)
-    GITHUB_TOKEN: Optional[str] = os.getenv("GITHUB_TOKEN", None)
-    GITHUB_REPO: str = os.getenv("GITHUB_REPO", "acme-corp/product-roadmap")
+    INTEGRATION_MODE: str = "mock" # "mock" or "live"
+    LINEAR_API_KEY: Optional[str] = None
+    LINEAR_TEAM_ID: Optional[str] = None
+    GITHUB_TOKEN: Optional[str] = None
+    GITHUB_REPO: str = "acme-corp/product-roadmap"
 
     # Billing & Entitlement Verification (fail-closed if unconfigured)
-    STRIPE_SECRET_KEY: Optional[str] = os.getenv("STRIPE_SECRET_KEY", None)
-    STRIPE_WEBHOOK_SECRET: Optional[str] = os.getenv("STRIPE_WEBHOOK_SECRET", None)
-    STRIPE_PRICE_ID_PRO: Optional[str] = os.getenv("STRIPE_PRICE_ID_PRO", None)
-    STRIPE_PRICE_ID_MAX: Optional[str] = os.getenv("STRIPE_PRICE_ID_MAX", None)
-    BILLING_ADMIN_SECRET: Optional[str] = os.getenv("BILLING_ADMIN_SECRET", None)
-    FRONTEND_APP_URL: str = os.getenv("FRONTEND_APP_URL", "http://localhost:3000")
+    STRIPE_SECRET_KEY: Optional[str] = None
+    STRIPE_WEBHOOK_SECRET: Optional[str] = None
+    STRIPE_PRICE_ID_PRO: Optional[str] = None
+    STRIPE_PRICE_ID_MAX: Optional[str] = None
+    BILLING_ADMIN_SECRET: Optional[str] = None
+    FRONTEND_APP_URL: str = "http://localhost:3000"
     
     # Security & Auth
-    AUTH_SECRET: str = os.getenv("AUTH_SECRET") or os.urandom(32).hex()
-    ALLOWED_ORIGINS: str = os.getenv(
-        "ALLOWED_ORIGINS",
-        "http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,https://syncstate-frontend.onrender.com"
-    )
+    AUTH_SECRET: str = ""
+    ALLOWED_ORIGINS: str = "http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,https://syncstate-frontend.onrender.com"
 
     # Storage & Scaling Configuration
-    DATABASE_PATH: str = os.getenv("DATABASE_PATH", "syncstate.db")
-    PERSISTENT_DATA_DIR: Optional[str] = os.getenv("PERSISTENT_DATA_DIR", None)
-    DATABASE_URL: Optional[str] = os.getenv("DATABASE_URL", None)
-    REDIS_URL: Optional[str] = os.getenv("REDIS_URL", None)
+    MONGO_URI: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices("MONGO_URI", "MONGODB_URI", "MONGOURI"),
+    )
+    MONGO_DB_NAME: str = "syncstate"
+    DATABASE_PATH: str = "syncstate.db"
+    PERSISTENT_DATA_DIR: Optional[str] = None
+    DATABASE_URL: Optional[str] = None
+    REDIS_URL: Optional[str] = None
 
 def _resolve_db_path(configured_path: str, persistent_dir: Optional[str]) -> str:
     if persistent_dir and configured_path == "syncstate.db":
@@ -63,10 +71,10 @@ def _resolve_db_path(configured_path: str, persistent_dir: Optional[str]) -> str
         return os.path.join(persistent_dir, "syncstate.db")
     return configured_path
 
-def _load_or_create_auth_secret(db_path: str) -> str:
-    env_secret = os.getenv("AUTH_SECRET")
-    if env_secret:
-        return env_secret
+def _load_or_create_auth_secret(db_path: str, configured_secret: str) -> str:
+    env_secret = os.getenv("AUTH_SECRET") or configured_secret
+    if env_secret and len(env_secret.strip()) >= 32:
+        return env_secret.strip()
     secret_dir = os.path.dirname(os.path.abspath(db_path)) or "."
     secret_file = os.path.join(secret_dir, ".syncstate_auth_secret")
     try:
@@ -84,6 +92,8 @@ def _load_or_create_auth_secret(db_path: str) -> str:
 
 settings = Settings()
 settings.DATABASE_PATH = _resolve_db_path(settings.DATABASE_PATH, settings.PERSISTENT_DATA_DIR)
-settings.AUTH_SECRET = _load_or_create_auth_secret(settings.DATABASE_PATH)
+settings.AUTH_SECRET = _load_or_create_auth_secret(settings.DATABASE_PATH, settings.AUTH_SECRET)
+if settings.MONGO_URI:
+    settings.MONGO_URI = settings.MONGO_URI.strip() or None
 if os.getenv("SYNCSTATE_OFFLINE_MODE") == "1":
     settings.GEMINI_API_KEY = None

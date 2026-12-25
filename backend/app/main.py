@@ -16,12 +16,12 @@ app = FastAPI(
     description="SyncState: Meeting-to-Execution Agent with Cross-Meeting Conflict Detection and Institutional Memory."
 )
 
-# Restrict CORS to explicit allowed origins
+# Restrict CORS to explicit allowed origins + multi-device LAN & Render/Vercel previews
 allowed_origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=r"https://.*\.(onrender\.com|vercel\.app)",
+    allow_origin_regex=r"(https://.*\.(onrender\.com|vercel\.app))|(http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?)",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -54,7 +54,8 @@ async def health_check():
         "status": "healthy",
         "service": "SyncState Agent API",
         "integration_mode": settings.INTEGRATION_MODE,
-        "database": settings.DATABASE_PATH,
+        "database_backend": "mongodb" if settings.MONGO_URI else "sqlite",
+        "database": settings.MONGO_DB_NAME if settings.MONGO_URI else settings.DATABASE_PATH,
         "gemini_audio_enabled": bool(settings.GEMINI_API_KEY),
     }
 
@@ -145,10 +146,7 @@ async def seed_demo_data(
     db.save_action_items([a1], workspace_id=ws_id)
 
     # Mark Meeting 1 as COMMITTED
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("UPDATE meetings SET status = 'COMMITTED' WHERE id = ? AND workspace_id = ?", (m1_id, ws_id))
-        conn.commit()
+    db.mark_meeting_status(m1_id, "COMMITTED", workspace_id=ws_id)
 
     return {
         "status": "success",

@@ -594,6 +594,13 @@ class Database:
                 cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (workspace_id,))
             conn.commit()
 
+    def seed_clear_workspace_tables(self, workspace_id: str = "ws_default") -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            for tbl in ("conflicts", "open_decisions", "action_history", "action_items", "decisions", "meetings"):
+                cursor.execute(f"DELETE FROM {tbl} WHERE workspace_id = ?", (workspace_id,))
+            conn.commit()
+
     def delete_user_account(self, user_id: str) -> None:
         with self.get_connection() as conn:
             cursor = conn.cursor()
@@ -639,6 +646,15 @@ class Database:
             INSERT OR REPLACE INTO meetings (id, workspace_id, title, date, turns_json)
             VALUES (?, ?, ?, ?, ?)
             """, (meeting_id, workspace_id, title, date, json.dumps(turns)))
+            conn.commit()
+
+    def mark_meeting_status(self, meeting_id: str, status: str, workspace_id: Optional[str] = None) -> None:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            if workspace_id:
+                cursor.execute("UPDATE meetings SET status = ? WHERE id = ? AND workspace_id = ?", (status, meeting_id, workspace_id))
+            else:
+                cursor.execute("UPDATE meetings SET status = ? WHERE id = ?", (status, meeting_id))
             conn.commit()
 
     def get_meeting(self, meeting_id: str, workspace_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -740,11 +756,30 @@ class Database:
                 ))
             conn.commit()
 
+    def get_decision(self, decision_id: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_decisions_by_meeting(self, meeting_id: str) -> List[Dict[str, Any]]:
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM decisions WHERE meeting_id = ?", (meeting_id,))
             return [dict(row) for row in cursor.fetchall()]
+
+    def get_decision_ledger(self, workspace_id: str = "ws_default") -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT d.*, m.title as meeting_title, m.date as meeting_date
+            FROM decisions d
+            JOIN meetings m ON d.meeting_id = m.id
+            WHERE d.workspace_id = ?
+            ORDER BY d.created_at DESC
+            """, (workspace_id,))
+            return [dict(r) for r in cursor.fetchall()]
 
     def get_all_active_decisions(self, exclude_meeting_id: Optional[str] = None, workspace_id: str = "ws_default") -> List[Dict[str, Any]]:
         with self.get_connection() as conn:
@@ -832,6 +867,17 @@ class Database:
                     ))
 
             conn.commit()
+
+    def get_action_item(self, action_id: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM action_items WHERE id = ?", (action_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["is_approved"] = bool(d.get("is_approved", 1))
+            return d
 
     def get_action_items_by_meeting(self, meeting_id: str) -> List[Dict[str, Any]]:
         with self.get_connection() as conn:
@@ -1184,6 +1230,15 @@ class Database:
                     1 if c.get("resolved", False) else 0, c.get("resolution_choice")
                 ))
             conn.commit()
+
+    def get_conflict(self, conflict_id: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM conflicts WHERE id = ?", (conflict_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return {**dict(row), "resolved": bool(row["resolved"])}
 
     def get_conflicts_by_meeting(self, meeting_id: str) -> List[Dict[str, Any]]:
         with self.get_connection() as conn:
@@ -2197,4 +2252,12 @@ class Database:
                 best = p
         return best
 
-db = Database()
+SQLiteDatabase = Database
+
+if settings.MONGO_URI:
+    from app.db_mongo import MongoDatabase
+    db = MongoDatabase(settings.MONGO_URI, settings.MONGO_DB_NAME)
+    if not (os.getenv("AUTH_SECRET") and len(os.getenv("AUTH_SECRET", "").strip()) >= 32):
+        settings.AUTH_SECRET = db.get_or_create_shared_auth_secret(settings.AUTH_SECRET)
+else:
+    db = Database()

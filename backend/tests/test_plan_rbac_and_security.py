@@ -64,6 +64,15 @@ class TierRoleSecurityTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.client = TestClient(app)
+        cls.created_user_ids: list[str] = []
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        for uid in cls.created_user_ids:
+            try:
+                db.delete_user_account(uid)
+            except Exception:
+                pass
 
     def _register_user(self, suffix: str) -> dict:
         res = self.client.post(
@@ -76,7 +85,9 @@ class TierRoleSecurityTestCase(unittest.TestCase):
             },
         )
         self.assertEqual(res.status_code, 200, res.text)
-        return res.json()
+        data = res.json()
+        self.created_user_ids.append(data["user"]["id"])
+        return data
 
     def test_01_no_byok_and_role_definitions(self) -> None:
         for tier in ("free", "pro", "max"):
@@ -126,26 +137,48 @@ class TierRoleSecurityTestCase(unittest.TestCase):
         headers = {"Authorization": f"Bearer {sess['access_token']}", "X-Workspace-Id": ws_id}
 
         # Case A: Attacker flips workspaces.plan_tier directly in DB without entitlement signature
-        with db.get_connection() as conn:
-            conn.execute("UPDATE workspaces SET plan_tier = 'max' WHERE id = ?", (ws_id,))
-            conn.commit()
+        if hasattr(db, "db"):
+            db.db["workspaces"].update_one({"id": ws_id}, {"$set": {"plan_tier": "max"}})
+        else:
+            with db.get_connection() as conn:
+                conn.execute("UPDATE workspaces SET plan_tier = 'max' WHERE id = ?", (ws_id,))
+                conn.commit()
         res_a = self.client.get("/api/auth/plan", headers=headers).json()
         self.assertEqual(res_a["plan_tier"], "free")
         self.assertEqual(res_a["entitlement_role"], "tier_free")
         self.assertEqual(res_a["entitlement_status"], "invalid_signature")
 
         # Case B: Forged HMAC signature inside workspace_entitlements
-        with db.get_connection() as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO workspace_entitlements (
-                    workspace_id, plan_tier, entitlement_role, billing_provider,
-                    external_subscription_id, status, expires_at, entitlement_sig, granted_by
-                ) VALUES (?, 'max', 'tier_max', 'stripe', 'sub_fake', 'active', '', 'forged_sig', 'attacker')
-                """,
-                (ws_id,),
+        if hasattr(db, "db"):
+            db.db["workspace_entitlements"].update_one(
+                {"workspace_id": ws_id},
+                {
+                    "$set": {
+                        "workspace_id": ws_id,
+                        "plan_tier": "max",
+                        "entitlement_role": "tier_max",
+                        "billing_provider": "stripe",
+                        "external_subscription_id": "sub_fake",
+                        "status": "active",
+                        "expires_at": "",
+                        "entitlement_sig": "forged_sig",
+                        "granted_by": "attacker",
+                    }
+                },
+                upsert=True,
             )
-            conn.commit()
+        else:
+            with db.get_connection() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO workspace_entitlements (
+                        workspace_id, plan_tier, entitlement_role, billing_provider,
+                        external_subscription_id, status, expires_at, entitlement_sig, granted_by
+                    ) VALUES (?, 'max', 'tier_max', 'stripe', 'sub_fake', 'active', '', 'forged_sig', 'attacker')
+                    """,
+                    (ws_id,),
+                )
+                conn.commit()
         res_b = self.client.get("/api/auth/plan", headers=headers).json()
         self.assertEqual(res_b["plan_tier"], "free")
         self.assertEqual(res_b["entitlement_status"], "invalid_signature")
@@ -198,12 +231,19 @@ class TierRoleSecurityTestCase(unittest.TestCase):
         )
 
         # Non-admin member inside the workspace also cannot downgrade billing
-        with db.get_connection() as conn:
-            conn.execute(
-                "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'member')",
-                (ws_id, sess_other["user"]["id"]),
+        if hasattr(db, "db"):
+            db.db["workspace_members"].update_one(
+                {"workspace_id": ws_id, "user_id": sess_other["user"]["id"]},
+                {"$set": {"workspace_id": ws_id, "user_id": sess_other["user"]["id"], "role": "member"}},
+                upsert=True,
             )
-            conn.commit()
+        else:
+            with db.get_connection() as conn:
+                conn.execute(
+                    "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'member')",
+                    (ws_id, sess_other["user"]["id"]),
+                )
+                conn.commit()
         self.assertEqual(
             self.client.post("/api/auth/plan", json={"plan_tier": "free"}, headers=other_headers).status_code,
             403,

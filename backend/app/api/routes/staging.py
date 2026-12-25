@@ -71,25 +71,17 @@ async def resolve_conflict(
     - EDIT_NEW: Modifies candidate decision or action item, re-embeds, and re-audits against institutional memory.
     - DISMISS: Drops candidate decision or blocks/unapproves conflicting action item.
     """
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM conflicts WHERE id = ?", (conflict_id,))
-        row = cursor.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Conflict record not found")
-        conflict = dict(row)
+    conflict = db.get_conflict(conflict_id)
+    if not conflict:
+        raise HTTPException(status_code=404, detail="Conflict record not found")
 
-        cand_id = conflict["candidate_decision_id"]
-        hist_id = conflict["historical_decision_id"]
+    cand_id = conflict["candidate_decision_id"]
+    hist_id = conflict["historical_decision_id"]
 
-        cursor.execute("SELECT * FROM decisions WHERE id = ?", (cand_id,))
-        cand_dec_row = cursor.fetchone()
-        cursor.execute("SELECT * FROM decisions WHERE id = ?", (hist_id,))
-        hist_dec_row = cursor.fetchone()
-        cursor.execute("SELECT * FROM action_items WHERE id = ?", (cand_id,))
-        cand_act_row = cursor.fetchone()
-        cursor.execute("SELECT * FROM action_items WHERE id = ?", (hist_id,))
-        hist_act_row = cursor.fetchone()
+    cand_dec_row = db.get_decision(cand_id)
+    hist_dec_row = db.get_decision(hist_id)
+    cand_act_row = db.get_action_item(cand_id)
+    hist_act_row = db.get_action_item(hist_id)
 
     ws_id = conflict.get("workspace_id") or "ws_default"
     _authorize_staging_ws(ws_id, authorization)
@@ -348,13 +340,10 @@ async def update_action_item(
     updates: ActionItemUpdateRequest,
     authorization: Optional[str] = Header(None),
 ):
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT workspace_id FROM action_items WHERE id = ?", (action_id,))
-        row = cursor.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Action item not found")
-        _authorize_staging_ws(row["workspace_id"] or "ws_default", authorization)
+    row = db.get_action_item(action_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Action item not found")
+    _authorize_staging_ws(row.get("workspace_id") or "ws_default", authorization)
 
     update_data = {k: v for k, v in updates.model_dump().items() if v is not None}
     if not update_data:
@@ -376,12 +365,9 @@ async def commit_meeting_staging(
     Blocks dispatch if any unresolved conflicts remain!
     """
     ws_id = x_workspace_id.strip() if isinstance(x_workspace_id, str) and x_workspace_id.strip() else "ws_default"
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT workspace_id FROM meetings WHERE id = ?", (meeting_id,))
-        m_row = cursor.fetchone()
-        if m_row and m_row["workspace_id"]:
-            ws_id = m_row["workspace_id"]
+    meeting_row = db.get_meeting(meeting_id)
+    if meeting_row and meeting_row.get("workspace_id"):
+        ws_id = meeting_row["workspace_id"]
 
     _authorize_staging_ws(ws_id, authorization)
 
@@ -407,10 +393,7 @@ async def commit_meeting_staging(
     )
 
     # 2. Update meeting status to COMMITTED
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("UPDATE meetings SET status = 'COMMITTED' WHERE id = ?", (meeting_id,))
-        conn.commit()
+    db.mark_meeting_status(meeting_id, "COMMITTED", workspace_id=ws_id)
 
     # 3. Retrieve stats
     all_decisions = db.get_decisions_by_meeting(meeting_id)

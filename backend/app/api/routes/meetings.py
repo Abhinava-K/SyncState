@@ -314,10 +314,7 @@ async def _process_turns_and_audit(
                 )
             elif update.update_type == "HANDED_OFF":
                 prev_assignee = update.previous_assignee or matched.get("assignee")
-                with db.get_connection() as conn:
-                    cursor = conn.cursor()
-                    cursor.execute("UPDATE action_items SET assignee = ? WHERE id = ?", (update.assignee, matched["id"]))
-                    conn.commit()
+                db.update_action_item(matched["id"], {"assignee": update.assignee})
                 db.record_action_history_event(
                     action_id=matched["id"],
                     workspace_id=workspace_id,
@@ -1469,14 +1466,4 @@ async def get_decision_ledger(
 ):
     ws_id = _resolve_ws_id(x_workspace_id)
     _authorize_workspace(ws_id, authorization)
-    with db.get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT d.*, m.title as meeting_title, m.date as meeting_date 
-        FROM decisions d 
-        JOIN meetings m ON d.meeting_id = m.id 
-        WHERE d.workspace_id = ?
-        ORDER BY d.created_at DESC
-        """, (ws_id,))
-        rows = [dict(r) for r in cursor.fetchall()]
-        return rows
+    return db.get_decision_ledger(workspace_id=ws_id)
