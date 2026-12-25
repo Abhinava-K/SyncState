@@ -43,13 +43,13 @@ export const AuthPage: React.FC<Props> = ({
   noticeMessage,
   initialMode = 'login',
 }) => {
-  // Resolve initial mode from URL or props
+  // Resolve initial mode from normalized URL or props
   const determineInitialMode = (): 'login' | 'signup' => {
     if (typeof window !== 'undefined') {
-      const path = window.location.pathname.toLowerCase();
+      const path = (window.location.pathname.replace(/\/+$/, '') || '/').toLowerCase();
       const search = new URLSearchParams(window.location.search);
-      if (path === '/signup' || search.get('mode') === 'signup') return 'signup';
-      if (path === '/login' || search.get('mode') === 'login') return 'login';
+      if (path === '/signup' || path === '/register' || search.get('mode') === 'signup') return 'signup';
+      if (path === '/login' || path === '/signin' || search.get('mode') === 'login') return 'login';
     }
     return initialMode;
   };
@@ -91,10 +91,10 @@ export const AuthPage: React.FC<Props> = ({
   // Sync with browser back/forward buttons
   useEffect(() => {
     const handlePopState = () => {
-      const path = window.location.pathname.toLowerCase();
-      if (path === '/signup') {
+      const path = (window.location.pathname.replace(/\/+$/, '') || '/').toLowerCase();
+      if (path === '/signup' || path === '/register') {
         triggerWipe('signup');
-      } else if (path === '/login' || path === '/auth') {
+      } else if (path === '/login' || path === '/signin' || path === '/auth') {
         triggerWipe('login');
       }
     };

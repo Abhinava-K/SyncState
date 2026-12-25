@@ -91,11 +91,18 @@ export const App: React.FC = () => {
   const approvedCount = currentMeeting?.action_items.filter((a) => a.is_approved).length || 0;
   const unresolvedConflicts = currentMeeting?.conflicts.filter((c) => !c.resolved) || [];
 
-  // URL-backed Routing (/homepage, /auth, /app, /privacy, /terms, /security, /docs, /contact)
+  // URL-backed Routing (/, /homepage, /auth, /login, /signup, /app, /privacy, /terms, /security, /docs, /contact)
   type RoutePath = '/homepage' | '/auth' | '/app' | '/privacy' | '/terms' | '/security' | '/docs' | '/contact';
-  const getInitialRoute = (): RoutePath => {
-    const p = window.location.pathname.toLowerCase();
-    if (p === '/auth' || p === '/login' || p === '/signin' || p === '/signup') return '/auth';
+
+  const normalizePathname = (rawPath: string): string => {
+    const withoutQuery = rawPath.split(/[?#]/)[0] || '/';
+    const stripped = withoutQuery.replace(/\/+$/, '');
+    return (stripped || '/').toLowerCase();
+  };
+
+  const resolveRoute = (rawPath: string): RoutePath => {
+    const p = normalizePathname(rawPath);
+    if (p === '/auth' || p === '/login' || p === '/signin' || p === '/signup' || p === '/register') return '/auth';
     if (p === '/app' || p === '/console' || p === '/workspace') return '/app';
     if (p === '/privacy') return '/privacy';
     if (p === '/terms') return '/terms';
@@ -105,32 +112,17 @@ export const App: React.FC = () => {
     return '/homepage';
   };
 
-  const [currentRoute, setCurrentRoute] = useState<RoutePath>(getInitialRoute);
+  const [currentRoute, setCurrentRoute] = useState<RoutePath>(() => resolveRoute(window.location.pathname));
+  const [currentUrl, setCurrentUrl] = useState<string>(() => window.location.pathname + window.location.search);
 
   const navigate = (path: string) => {
-    let target: RoutePath = '/homepage';
-    const clean = path.toLowerCase();
-    if (clean === '/auth' || clean === '/login' || clean === '/signin' || clean === '/signup' || clean.startsWith('/auth?')) {
-      target = '/auth';
-    } else if (clean === '/app' || clean === '/console' || clean === '/workspace') {
-      target = '/app';
-    } else if (clean === '/privacy') {
-      target = '/privacy';
-    } else if (clean === '/terms') {
-      target = '/terms';
-    } else if (clean === '/security') {
-      target = '/security';
-    } else if (clean === '/docs') {
-      target = '/docs';
-    } else if (clean === '/contact') {
-      target = '/contact';
-    } else {
-      target = '/homepage';
+    const target = resolveRoute(path);
+    const normalizedInput = path.startsWith('/') ? path : `/${path}`;
+    const currentFull = window.location.pathname + window.location.search;
+    if (currentFull !== normalizedInput) {
+      window.history.pushState({}, '', normalizedInput);
     }
-
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
-    }
+    setCurrentUrl(window.location.pathname + window.location.search);
     setCurrentRoute(target);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -138,7 +130,8 @@ export const App: React.FC = () => {
   // Sync with browser back/forward buttons
   useEffect(() => {
     const handlePopState = () => {
-      setCurrentRoute(getInitialRoute());
+      setCurrentUrl(window.location.pathname + window.location.search);
+      setCurrentRoute(resolveRoute(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -292,21 +285,18 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Load user profile first so workspace scope is synchronized before fetching meetings
+  // Validate stored user session on mount without triggering workspace 401s on public pages
   useEffect(() => {
-    let active = true;
-    (async () => {
-      await loadUserProfile();
-      if (active) {
-        refreshMeetings();
-        loadConfig();
-        loadWorkspacePlan();
-      }
-    })();
-    return () => {
-      active = false;
-    };
+    loadUserProfile();
   }, []);
+
+  // Load workspace meetings, config, and plan only when inside /app with an active user
+  useEffect(() => {
+    if (currentRoute !== '/app' || !currentUser) return;
+    refreshMeetings();
+    loadConfig();
+    loadWorkspacePlan();
+  }, [currentRoute, currentUser?.id]);
 
   const loadUserProfile = async () => {
     const stored = localStorage.getItem('syncstate_user');
@@ -323,7 +313,7 @@ export const App: React.FC = () => {
       if (auth && auth.active_workspace) setActiveWorkspace(auth.active_workspace);
       if (auth && auth.workspaces) setWorkspaces(auth.workspaces);
     } catch {
-      // Clear stale session state and prompt sign-in instead of silently dropping into ws_default
+      // Clear stale session state quietly on public pages; prompt on /app
       localStorage.removeItem('syncstate_user');
       localStorage.removeItem('syncstate_workspace_id');
       setAuthToken(null);
@@ -334,8 +324,9 @@ export const App: React.FC = () => {
         slug: 'core-eng',
         role: 'admin',
       });
-      setShowAuthModal(true);
-      showNotice('error', 'Session expired — please sign in again to load your workspace.');
+      if (resolveRoute(window.location.pathname) === '/app') {
+        showNotice('error', 'Session expired — please sign in again to load your workspace.');
+      }
     }
   };
 
@@ -614,10 +605,15 @@ export const App: React.FC = () => {
   }
 
   if (currentRoute === '/auth' || (currentRoute === '/app' && !currentUser)) {
-    const isSignupUrl = typeof window !== 'undefined' && (window.location.pathname.toLowerCase() === '/signup' || window.location.search.includes('mode=signup'));
+    const normalizedAuthPath = normalizePathname(currentUrl);
+    const searchPart = currentUrl.includes('?') ? currentUrl.slice(currentUrl.indexOf('?')) : '';
+    const isSignupUrl =
+      normalizedAuthPath === '/signup' ||
+      normalizedAuthPath === '/register' ||
+      new URLSearchParams(searchPart).get('mode') === 'signup';
     return (
       <AuthPage
-        key={typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : 'auth-page'}
+        key={normalizedAuthPath === '/app' ? 'auth-app-gate' : 'auth-page'}
         onNavigate={navigate}
         initialMode={isSignupUrl ? 'signup' : 'login'}
         onAuthSuccess={(authData) => {
@@ -1424,9 +1420,9 @@ export const App: React.FC = () => {
           workspaces={workspaces}
           onSwitchWorkspace={async (wsId) => {
             setActiveWorkspaceId(wsId);
-            const res = await api.getWorkspaces();
+            const res = await api.getMe();
             setWorkspaces(res.workspaces);
-            const found = res.workspaces.find((w: any) => w.id === wsId);
+            const found = res.workspaces.find((w: WorkspaceInfo) => w.id === wsId);
             if (found) setActiveWorkspace(found);
             refreshMeetings();
             loadWorkspacePlan();
